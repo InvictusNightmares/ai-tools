@@ -21,6 +21,50 @@ const SIGN_PATHS = [
 const MINI_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/98.0.4758.102 Safari/537.36 NetType/WIFI MicroMessenger/7.0.20.1781(0x6700143B) WindowsWechat(0x63090551) XWEB/6945 Flue';
 const APP_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148';
 const APP_HEADERS = new Set('clientversion cookie user-agent languagecode mediacode systemversion memberid regioncode jsbundle srcdeviceguid deviceid token syttoken carrier accept-language model requestsign accept content-type screensize timeinterval accept-encoding priority'.split(' '));
+const TRANSIENT_NET_CODES = new Set([
+  'EAI_AGAIN', 'ENOTFOUND', 'ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED',
+  'EHOSTUNREACH', 'ENETUNREACH', 'EPIPE', 'ECONNABORTED',
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET', 'UND_ERR_ABORTED',
+]);
+const TRANSIENT_NET_RE =
+  /\b(?:EAI_AGAIN|ENOTFOUND|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|EPIPE|ECONNABORTED|UND_ERR_[A-Z_]+)\b|timed? ?out|socket hang up|tls handshake/i;
+
+function isTransientNetworkError(error) {
+  const queue = [error];
+  const seen = new Set();
+  for (let steps = 0; queue.length > 0 && steps < 24; steps++) {
+    const current = queue.shift();
+    if (!current || typeof current !== 'object' || seen.has(current)) continue;
+    seen.add(current);
+    if (typeof current.code === 'string' && TRANSIENT_NET_CODES.has(current.code)) return true;
+    if (current.name === 'TimeoutError' || current.name === 'AbortError') return true;
+    if (typeof current.message === 'string' && TRANSIENT_NET_RE.test(current.message)) return true;
+    if (current.cause) queue.push(current.cause);
+    if (Array.isArray(current.errors)) {
+      for (const inner of current.errors) queue.push(inner);
+    }
+  }
+  return false;
+}
+
+async function fetchWithTransientRetry(fetchImpl, url, init, failMessage, maxRetries = 2) {
+  const rawDelay = process.env.SF_NETWORK_RETRY_MS;
+  const parsedDelay = rawDelay === undefined || rawDelay === null || String(rawDelay).trim() === '' ? NaN : Number(rawDelay);
+  const retryDelayMs = Number.isFinite(parsedDelay) && parsedDelay >= 0 ? parsedDelay : 2000;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fetchImpl(url, { ...init, signal: AbortSignal.timeout(20000) });
+    } catch (error) {
+      if (attempt < maxRetries && isTransientNetworkError(error)) {
+        const waitMs = retryDelayMs * (attempt + 1);
+        if (waitMs > 0) await sleep(waitMs);
+        continue;
+      }
+      throw new Error(failMessage);
+    }
+  }
+  throw new Error(failMessage);
+}
 
 function readPrivateProfile(path = PRIVATE_PROFILE) {
   let fd;
@@ -70,15 +114,14 @@ function parseAppProfile(profile) {
 
 async function resolveAppCookie(account, fetchImpl = fetch) {
   const app = account.app;
-  let response;
-  try {
-    // Preserve the captured body bytes and all signed header values together.
-    // Native signature generation and App-token renewal are not implemented.
-    response = await fetchImpl(APP_TICKET_URL, {
-      method: 'POST', headers: { ...app.headers }, body: app.body,
-      redirect: 'error', signal: AbortSignal.timeout(20000),
-    });
-  } catch { throw new Error('顺丰 App 取票连接失败；本次未重试。'); }
+  // Preserve the captured body bytes and all signed header values together.
+  // Native signature generation and App-token renewal are not implemented.
+  let response = await fetchWithTransientRetry(
+    fetchImpl,
+    APP_TICKET_URL,
+    { method: 'POST', headers: { ...app.headers }, body: app.body, redirect: 'error' },
+    '顺丰 App 取票连接失败。',
+  );
   if (!response.ok) throw new Error(`顺丰 App 取票返回 HTTP ${response.status}。`);
   let result;
   try { result = await response.json(); } catch { throw new Error('顺丰 App 取票响应不是有效 JSON。'); }
@@ -90,13 +133,15 @@ async function resolveAppCookie(account, fetchImpl = fetch) {
   for (const [key, value] of Object.entries(app.redirect)) url.searchParams.set(key, value);
   url.searchParams.set('sign', result.obj.sign);
   account.secrets.push(result.obj.sign, url.toString());
-  try {
-    response = await fetchImpl(url.toString(), {
+  response = await fetchWithTransientRetry(
+    fetchImpl,
+    url.toString(),
+    {
       method: 'GET', redirect: 'manual',
       headers: { 'User-Agent': app.userAgent, Accept: 'text/html,application/xhtml+xml,*/*', Referer: ORIGIN + '/' },
-      signal: AbortSignal.timeout(20000),
-    });
-  } catch { throw new Error('顺丰票据换取会话连接失败；本次未重试。'); }
+    },
+    '顺丰票据换取会话连接失败。',
+  );
   const jar = new Map();
   if (response.status >= 200 && response.status < 400) {
     for (const raw of response.headers.getSetCookie()) {
@@ -134,9 +179,10 @@ async function resolveCookieFromUrl(url, fetchImpl = fetch) {
   const jar = new Map();
   const userAgent = /\/share\/app\//i.test(url) ? APP_UA : MINI_UA;
   for (let i = 0; i < 8; i++) {
-    let response;
-    try {
-      response = await fetchImpl(current, {
+    const response = await fetchWithTransientRetry(
+      fetchImpl,
+      current,
+      {
         method: 'GET',
         redirect: 'manual',
         headers: {
@@ -145,11 +191,9 @@ async function resolveCookieFromUrl(url, fetchImpl = fetch) {
           'Accept-Language': 'zh-CN,zh',
           'Referer': 'https://mcs-mimp-web.sf-express.com/',
         },
-        signal: AbortSignal.timeout(20000),
-      });
-    } catch {
-      throw new Error('顺丰分享链接请求失败，请检查网络或链接是否有效');
-    }
+      },
+      '顺丰分享链接请求失败，请检查网络或链接是否有效',
+    );
     const setCookies = typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : [];
     for (const raw of setCookies) {
       const pair = raw.split(';')[0];
@@ -273,5 +317,5 @@ async function main(argv = process.argv.slice(2)) {
   return require('./daily_checkin_common').runDaily({ title: '顺丰签到', envName: 'sfsyUrl', parse, checkin }, argv);
 }
 
-module.exports = { parseAccounts, signedHeaders, checkin, SIGN_PATHS, resolveCookieFromUrl, resolveAppCookie, resolveAccountCookie, inspectStatus, readPrivateProfile, main };
+module.exports = { parseAccounts, signedHeaders, checkin, SIGN_PATHS, resolveCookieFromUrl, resolveAppCookie, resolveAccountCookie, inspectStatus, readPrivateProfile, isTransientNetworkError, main };
 if (require.main === module) main().catch(error => { console.error(`顺丰任务失败：${error.message}`); process.exitCode = 1; });

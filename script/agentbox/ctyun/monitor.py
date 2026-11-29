@@ -5,12 +5,15 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import http.client
 import json
 import os
 import pathlib
 import socket
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.request
 import uuid
 from typing import Any, Callable
@@ -137,16 +140,28 @@ def evaluate(
     }
 
 
+def _default_state() -> dict[str, Any]:
+    return {
+        "status": "healthy",
+        "reason": None,
+        "reason_key": None,
+        "last_alert_ts": 0,
+        "retrying_streak": 0,
+    }
+
+
 def load_state(state_file: pathlib.Path) -> dict[str, Any]:
     if not state_file.is_file():
-        return {"status": "healthy", "reason": None, "reason_key": None, "last_alert_ts": 0}
+        return _default_state()
     try:
         data = json.loads(state_file.read_text(encoding="utf-8"))
         if isinstance(data, dict):
-            return data
+            state = _default_state()
+            state.update(data)
+            return state
     except Exception:
         pass
-    return {"status": "healthy", "reason": None, "reason_key": None, "last_alert_ts": 0}
+    return _default_state()
 
 
 def save_state(state_file: pathlib.Path, state: dict[str, Any]) -> None:
@@ -157,24 +172,63 @@ def save_state(state_file: pathlib.Path, state: dict[str, Any]) -> None:
     tmp.replace(state_file)
 
 
-def _feishu_post_json(url: str, body: dict[str, Any], access_token: str | None = None) -> dict[str, Any]:
+def _safe_nonneg_int(value: Any) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _feishu_post_json(
+    url: str,
+    body: dict[str, Any],
+    access_token: str | None = None,
+    *,
+    retries: int = 2,
+    backoff_seconds: float = 1.5,
+    timeout: float = 10.0,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
     headers = {"Content-Type": "application/json; charset=utf-8"}
     if access_token:
         headers["Authorization"] = f"Bearer {access_token}"
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-        headers=headers,
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    max_attempts = max(1, int(retries) + 1)
+    for attempt in range(max_attempts):
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError as exc:
+            retryable = exc.code == 429 or 500 <= exc.code < 600
+            if not retryable or attempt + 1 >= max_attempts:
+                raise
+            sleep_fn(backoff_seconds * (attempt + 1))
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError):
+            if attempt + 1 >= max_attempts:
+                raise
+            sleep_fn(backoff_seconds * (attempt + 1))
     if data.get("code") != 0:
         raise RuntimeError(f"Feishu API error code={data.get('code')} msg={data.get('msg')}")
     return data
 
 
-def send_feishu_direct(title: str, message: str, env: dict[str, str] | None = None) -> str:
+def send_feishu_direct(
+    title: str,
+    message: str,
+    env: dict[str, str] | None = None,
+    *,
+    retries: int = 2,
+    backoff_seconds: float = 1.5,
+    timeout: float = 10.0,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> str:
     source = env if env is not None else os.environ
     app_id = (source.get("FEISHU_APP_ID") or source.get("QL_FEISHU_APP_ID") or "").strip()
     app_secret = (source.get("FEISHU_APP_SECRET") or source.get("QL_FEISHU_APP_SECRET") or "").strip()
@@ -184,19 +238,28 @@ def send_feishu_direct(title: str, message: str, env: dict[str, str] | None = No
     auth = _feishu_post_json(
         "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
         {"app_id": app_id, "app_secret": app_secret},
+        retries=retries,
+        backoff_seconds=backoff_seconds,
+        timeout=timeout,
+        sleep_fn=sleep_fn,
     )
     token = auth.get("tenant_access_token")
     if not token:
         raise RuntimeError("Feishu auth did not return tenant_access_token")
+    msg_uuid = str(uuid.uuid4())
     result = _feishu_post_json(
         "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=open_id",
         {
             "receive_id": open_id,
             "msg_type": "text",
             "content": json.dumps({"text": f"{title}\n\n{message}"}, ensure_ascii=False),
-            "uuid": str(uuid.uuid4()),
+            "uuid": msg_uuid,
         },
         access_token=token,
+        retries=retries,
+        backoff_seconds=backoff_seconds,
+        timeout=timeout,
+        sleep_fn=sleep_fn,
     )
     msg_id = (result.get("data") or {}).get("message_id")
     if not msg_id:
@@ -212,9 +275,12 @@ def decide_and_act(
     hostname: str,
     sender: Callable[[str, str], str],
     dry_run: bool = False,
+    retrying_threshold: int = 2,
 ) -> tuple[str, dict[str, Any]]:
     now_ts = int(now.timestamp())
     bjt = now.astimezone(dt.timezone(dt.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
+    threshold = max(1, int(retrying_threshold))
+    prev_streak = _safe_nonneg_int(state.get("retrying_streak"))
 
     if verdict["ok"]:
         if state.get("status") == "alerting":
@@ -226,32 +292,56 @@ def decide_and_act(
                 f"此前异常：{state.get('reason')}"
             )
             if not dry_run:
-                sender(title, body)
-            return "recovered_notified", {"status": "healthy", "reason": None, "reason_key": None, "last_alert_ts": 0}
-        return "healthy_quiet", {"status": "healthy", "reason": None, "reason_key": None, "last_alert_ts": 0}
+                try:
+                    sender(title, body)
+                except Exception as exc:
+                    print(f"ctyun-monitor recovery notification failed: {exc}", file=sys.stderr)
+                    return "recovery_notify_failed", {**state, "retrying_streak": 0}
+            return "recovered_notified", _default_state()
+        return "healthy_quiet", _default_state()
+
+    is_transient_retrying = (
+        verdict.get("container_ok") is True
+        and verdict.get("health_detail") == "keepalive_state_retrying"
+    )
+    streak = (prev_streak + 1) if is_transient_retrying else 0
+    if is_transient_retrying and state.get("status") != "alerting" and streak < threshold:
+        return "retrying_pending", {**_default_state(), "retrying_streak": streak}
 
     reason = verdict["reason"]
     reason_key = verdict.get("reason_key") or reason
     prev_reason_key = state.get("reason_key") or state.get("reason")
-    last_ts = int(state.get("last_alert_ts") or 0)
+    last_ts = _safe_nonneg_int(state.get("last_alert_ts"))
     if (
         state.get("status") == "alerting"
         and prev_reason_key == reason_key
         and (now_ts - last_ts) < cooldown_seconds
     ):
-        return "suppressed_cooldown", state
+        return "suppressed_cooldown", {**state, "retrying_streak": streak}
 
     title = f"CTYun 保活异常 · {hostname}"
+    streak_note = f"连续重试采样：第 {streak} 次\n" if is_transient_retrying else ""
     body = (
         f"时间：{bjt}（北京时间）\n"
         f"异常详情：{reason}\n"
+        f"{streak_note}"
         f"容器状态：{verdict['container_detail']}\n"
         f"健康文件：{verdict['health_detail']}（State={verdict['health_meta'].get('state')}, age={verdict['health_meta'].get('age_seconds')}s）\n"
         f"建议排查：ssh 登录主机执行 agentbox-ctyun status，若会话过期需交互执行 agentbox-ctyun login。"
     )
     if not dry_run:
-        sender(title, body)
-    return "alert_sent", {"status": "alerting", "reason": reason, "reason_key": reason_key, "last_alert_ts": now_ts}
+        try:
+            sender(title, body)
+        except Exception as exc:
+            print(f"ctyun-monitor alert notification failed: {exc}", file=sys.stderr)
+            return "alert_notify_failed", {**state, "retrying_streak": streak}
+    return "alert_sent", {
+        "status": "alerting",
+        "reason": reason,
+        "reason_key": reason_key,
+        "last_alert_ts": now_ts,
+        "retrying_streak": streak,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -279,6 +369,7 @@ def main(argv: list[str] | None = None) -> int:
     max_age = int(os.environ.get("CTYUN_MAX_AGE_SECONDS", "240"))
     state_file = pathlib.Path(os.environ.get("CTYUN_ALERT_STATE_FILE", "/var/lib/agentbox-ctyun-monitor/state.json"))
     cooldown = int(os.environ.get("CTYUN_ALERT_COOLDOWN_SECONDS", "3600"))
+    retrying_threshold = int(os.environ.get("CTYUN_RETRYING_STREAK_THRESHOLD", "2"))
 
     now = dt.datetime.now(dt.timezone.utc)
     verdict = evaluate(container, health_file, now, max_age)
@@ -291,11 +382,21 @@ def main(argv: list[str] | None = None) -> int:
         hostname,
         sender=lambda t, m: send_feishu_direct(t, m),
         dry_run=args.dry_run,
+        retrying_threshold=retrying_threshold,
     )
     if not args.dry_run and new_state != prev_state:
         save_state(state_file, new_state)
 
-    print(json.dumps({"action": action, "verdict": verdict}, ensure_ascii=False))
+    print(
+        json.dumps(
+            {
+                "action": action,
+                "verdict": verdict,
+                "retrying_streak": new_state.get("retrying_streak", 0),
+            },
+            ensure_ascii=False,
+        )
+    )
     if args.fail_on_unhealthy and not verdict["ok"]:
         return 1
     return 0

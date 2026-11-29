@@ -31,7 +31,7 @@ const TAIL_LINE_LIMIT = 1000;
 const HIGHLIGHT_LINE_LIMIT = 500;
 
 const HIGHLIGHT_PATTERN =
-  /\[(REACT-PARSE|RUN-END|RUN-SKIP|ACCOUNT-END|ACCOUNT-SKIP|POINTS|LOGIN[^\]]*|FLOW|ACCOUNT-ERROR|MAIN-ERROR|SESSIONS-END|SESSION-GENERATION)\]|连续计数=|streakCounter=|Fraud_UserWarning|bot-score warning|BotScore|本轮跳过桌面阶段|获取移动端访问令牌失败|App 仪表板不可用|App 可赚积分查询失败|App points unavailable|App data unavailable|Failed to (?:obtain|get) (?:mobile|app) access token/i;
+  /\[(REACT-PARSE|RUN-END|RUN-SKIP|ACCOUNT-END|ACCOUNT-SKIP|POINTS|LOGIN[^\]]*|FLOW|ACCOUNT-ERROR|MAIN-ERROR|CLUSTER-WORKER-ERROR|UNCAUGHT-EXCEPTION|UNHANDLED-REJECTION|SESSIONS-END|SESSION-GENERATION)\]|连续计数=|streakCounter=|Fraud_UserWarning|bot-score warning|BotScore|Service rate limit|\bHTTP\s+(?:401|403|429)\b|Service rejected account access|account has been locked|ACCOUNT_LOCKED|account\s+(?:is\s+)?suspended|Browser launch failed|Chromium process is unavailable|Worker exited before reporting|Worker task crash|本轮跳过桌面阶段|获取移动端访问令牌失败|App 仪表板不可用|App 可赚积分查询失败|App points unavailable|App data unavailable|Failed to (?:obtain|get) (?:mobile|app) access token/i;
 
 function redact(text, env = process.env) {
   let result = String(text).replace(/\u001b\[[0-9;]*m/g, '');
@@ -204,29 +204,56 @@ function detectLoginPromptAlert(line) {
   return null;
 }
 
-function diagnoseFailure(output, signal, accountResults = []) {
-  const reasonsText = [output, ...accountResults.map(item => item.reason).filter(Boolean)].join('\n');
+const FATAL_OUTPUT_LINE_RE =
+  /Fraud_UserWarning|bot-score warning|BotScore|account has been locked|ACCOUNT_LOCKED|account\s+(?:is\s+)?suspended|\[ACCOUNT-ERROR\]|\[MAIN-ERROR\]|\[CLUSTER-WORKER-ERROR\]|\[UNCAUGHT-EXCEPTION\]|\[UNHANDLED-REJECTION\]|\[FLOW\]\s+Account flow failed|Worker exited before reporting|Worker task crash|Browser launch failed|Chromium process is unavailable|Service rate limit|\bHTTP\s+429\b|\bstatus(?:\s+code)?[=:\s]+429\b|Service rejected account access|\bHTTP\s+(?:401|403)\b|密码不是.*正确密码|password.*incorrect|incorrect.*password|Email-code authentication requires|TOTP secret is required|Recovery email is required|Passwordless authentication timeout|Bing sign-in failed|Could not verify the signed-in Bing session|No session cookies were captured after sign-in|OAuth browser flow failed|Email verification failed|Failed to acquire rewards context/i;
+
+function diagnoseFailure(output, signal, accountResults = [], options = {}) {
+  const accountReasons = accountResults.map(item => item.reason).filter(Boolean);
+  const outputText = String(output || '');
+  const fatalOutputLines = outputText
+    .split('\n')
+    .filter(line => FATAL_OUTPUT_LINE_RE.test(line))
+    .join('\n');
+  const reasonsText = options.partial
+    ? [fatalOutputLines, ...accountReasons].filter(Boolean).join('\n')
+    : [outputText, ...accountReasons].filter(Boolean).join('\n');
+
   if (signal) return '任务已被停止，尚未完成。';
   if (/Fraud_UserWarning|bot-score warning|BotScore/i.test(reasonsText)) {
     return '微软提示自动化风险，任务已停止。';
   }
+  if (/account has been locked|ACCOUNT_LOCKED|account\s+(?:is\s+)?suspended/i.test(reasonsText)) {
+    return '微软账号已被锁定或受限，请人工核查后处理。';
+  }
   if (/密码不是.*正确密码|password.*incorrect|incorrect.*password/i.test(reasonsText)) {
     return '微软提示密码不正确，请修改青龙中的微软密码变量。';
   }
-  if (/Service rate limit|HTTP 429/i.test(reasonsText)) {
+  if (/Service rate limit|\bHTTP\s+429\b|\bstatus(?:\s+code)?[=:\s]+429\b/i.test(reasonsText)) {
     return '微软接口触发限流（HTTP 429），请等待冷却后再试。';
   }
-  if (/Service rejected account access \(HTTP (?:401|403)\)/i.test(reasonsText)) {
+  if (/Service rejected account access|\bHTTP\s+(?:401|403)\b/i.test(reasonsText)) {
     return '微软接口拒绝访问（HTTP 401/403），登录态可能失效或受限，请查看青龙任务日志。';
   }
   if (
-    /LOGIN.*(?:错误|失败|未完成|timeout|failed|aborted)|Email-code authentication requires|TOTP secret is required|Recovery email is required|Passwordless authentication timeout|authenticat.*(?:failed|timeout)|No accounts/i.test(
+    /LOGIN.*(?:错误|失败|未完成|timeout|failed|aborted)|Email-code authentication requires|TOTP secret is required|Recovery email is required|Passwordless authentication timeout|Bing sign-in failed|Could not verify the signed-in Bing session|No session cookies were captured after sign-in|OAuth browser flow failed|Email verification failed|Failed to acquire rewards context|authenticat.*(?:failed|timeout)|No accounts/i.test(
       reasonsText,
     )
   ) {
     return '登录或账号验证未完成，请查看青龙任务日志（如需首次交互登录，请运行 --login-setup 并填入 QL_MS_LOGIN_INPUT）。';
   }
-  if (/timeout|net::|ECONN|HTTP|Request deadline exceeded/i.test(reasonsText)) {
+  if (
+    /Browser launch failed|Chromium process is unavailable|Worker exited before reporting|Worker task crash|\[CLUSTER-WORKER-ERROR\]|\[UNCAUGHT-EXCEPTION\]|\[UNHANDLED-REJECTION\]/i.test(
+      reasonsText,
+    )
+  ) {
+    return '浏览器或运行进程异常中断，请查看青龙任务日志。';
+  }
+  if (
+    !options.partial &&
+    /\b(?:net::ERR_[A-Z0-9_]+|ECONN(?:RESET|REFUSED|ABORTED)|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|Request deadline exceeded|HTTP\s+[45]\d\d)\b|\b(?:timeout|timed out)\b/i.test(
+      reasonsText,
+    )
+  ) {
     return '网页或网络访问失败，请查看青龙任务日志。';
   }
   return '请查看青龙任务日志。';
@@ -241,6 +268,7 @@ function summarize(lines, code, signal, options = {}) {
       return {
         title: '微软 Rewards · 登录会话已保存',
         message: '已完成微软账号登录并持久化桌面与移动端会话，后续定时任务将直接复用。',
+        exitCode: 0,
       };
     }
     let reason = '登录未完成，请查看青龙任务日志。';
@@ -250,13 +278,14 @@ function summarize(lines, code, signal, options = {}) {
     } else if (/Manual (?:code|email|TOTP) input failed|timed out|Passwordless authentication timeout/i.test(output)) {
       reason = '等待验证码或验证器确认超时，请重新触发 --login-setup 并在提示后及时填入 QL_MS_LOGIN_INPUT。';
     }
-    return { title: '微软 Rewards · 登录未完成', message: reason };
+    return { title: '微软 Rewards · 登录未完成', message: reason, exitCode: 1 };
   }
 
-  if (code === 0 && lines.some(line => line.includes('[RUN-SKIP]'))) {
+  if (code === 0 && !signal && lines.some(line => line.includes('[RUN-SKIP]'))) {
     return {
       title: '微软 Rewards · 今日已运行',
       message: '今天已成功执行过，按设置跳过重复运行。' + (streak > 0 ? `\n\n已连续 ${streak} 天` : ''),
+      exitCode: 0,
     };
   }
 
@@ -284,9 +313,10 @@ function summarize(lines, code, signal, options = {}) {
     skipped.push('桌面搜索未执行，桌面端登录未完成。');
   }
 
-  const ok = code === 0 && Boolean(summary) && summary.completedAll && !skipped.length && !hasFailedAccount;
+  const ok = code === 0 && !signal && Boolean(summary) && summary.completedAll && !skipped.length && !hasFailedAccount;
   const partial =
     code === 0 &&
+    !signal &&
     Boolean(summary) &&
     !allAccountsFailed &&
     (summary.status === 'partial' || (summary.completedAll && (skipped.length > 0 || hasFailedAccount)));
@@ -304,17 +334,34 @@ function summarize(lines, code, signal, options = {}) {
   if (streak > 0) parts.push(`已连续 ${streak} 天`);
   parts.push(...skipped);
 
+  let partialDiagnosis = '请查看青龙任务日志。';
   if (!ok && !partial) {
     parts.push(diagnoseFailure(output, signal, accountResults));
-  } else if (partial && !skipped.length) {
-    const reason = diagnoseFailure(output, signal, accountResults);
-    if (reason !== '请查看青龙任务日志。') parts.push(reason);
-    else parts.push('部分活动未能完成，请查看青龙任务日志。');
+  } else if (partial) {
+    partialDiagnosis = diagnoseFailure(output, signal, accountResults, { partial: true });
+    if (partialDiagnosis !== '请查看青龙任务日志。') parts.push(partialDiagnosis);
+    else if (!skipped.length) parts.push('部分活动未能完成，请查看青龙任务日志。');
   }
+
+  const gainedPoints = summary ? Number(summary.pointsGained) : NaN;
+  const coreFlowCompleted =
+    Boolean(summary) &&
+    Number(summary.accountsProcessed) > 0 &&
+    (accountResults.length === 0 ||
+      accountResults.every(item => item.completed === null || item.completed > 0));
+  const acceptablePartial =
+    partial &&
+    Number.isFinite(gainedPoints) &&
+    gainedPoints > 0 &&
+    coreFlowCompleted &&
+    !skipped.length &&
+    !hasFailedAccount &&
+    partialDiagnosis === '请查看青龙任务日志。';
 
   return {
     title: `微软 Rewards · ${ok ? '完成' : partial ? '部分完成' : '未完成'}`,
     message: parts.join('\n\n'),
+    exitCode: ok || acceptablePartial ? 0 : 1,
   };
 }
 
@@ -332,7 +379,7 @@ function childEnvironment(env = process.env, options = {}) {
   const containerProxy = parseProxyUrl(env.HTTPS_PROXY || env.HTTP_PROXY || env.https_proxy || env.http_proxy);
   for (const key of Object.keys(result).filter(item => /^ACCOUNT_[1-9]\d*_EMAIL$/.test(item))) {
     const prefix = key.slice(0, -5);
-    result[`${prefix}LANG_CODE`] ??= 'zh-CN';
+    if (!result[`${prefix}LANG_CODE`]?.trim()) result[`${prefix}LANG_CODE`] = 'en-US';
     result[`${prefix}GEO_LOCALE`] ??= 'auto';
     result[`${prefix}SAVE_FINGERPRINT_MOBILE`] ??= 'true';
     result[`${prefix}SAVE_FINGERPRINT_DESKTOP`] ??= 'true';
@@ -490,7 +537,7 @@ async function main(argv = process.argv.slice(2)) {
     if (pendingAlerts.size) await Promise.allSettled([...pendingAlerts]);
 
     result = summarize(collector.getLines(), outcome.code, outcome.signal, { loginSetup });
-    process.exitCode = outcome.code === 0 && !/(未完成|部分完成)$/.test(result.title) ? 0 : 1;
+    process.exitCode = result.exitCode;
   }
 
   if (isEnabled()) {
@@ -514,6 +561,7 @@ module.exports = {
   parseRunEnd,
   createLogCollector,
   detectLoginPromptAlert,
+  diagnoseFailure,
   summarize,
   childEnvironment,
   runDryCheck,

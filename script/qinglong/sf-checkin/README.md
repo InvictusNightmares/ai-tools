@@ -8,7 +8,8 @@
 
 `sf_checkin.js` 在 App 模式下，每次运行先调用官方 `universalSign` 取新票，
 再通过会员登录入口取得会话并确认登录状态，随后执行原有两项签到。
-取票失败、账号不一致或登录无效时停止，不循环重试旧票。
+`resolveAppCookie` 与分享链接解析仅对明确的瞬态网络/DNS 错误（如 `EAI_AGAIN`、`ETIMEDOUT`、`ECONNRESET`、`ECONNREFUSED`、`TimeoutError`）执行最多 2 次退避重试；
+任何业务失败、HTTP 异常、账号不一致或登录无效仍立即停止，不循环重放旧票。
 
 脚本优先读取相对脚本目录的 `../config/sf_app_profile.json`，文件必须为普通文件，
 仅所有者可读写（`0600`），不能是符号链接。此文件不存在时，兼容原 `sfsyUrl`

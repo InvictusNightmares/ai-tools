@@ -218,3 +218,61 @@ test('private profile requires a regular private file and rejects symlinks witho
     assert.throws(() => readPrivateProfile(file), /私有配置无法读取/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('resolveAppCookie retries transient DNS/network errors on both ticket and session exchange without leaking secrets', async () => {
+  process.env.SF_NETWORK_RETRY_MS = '0';
+  try {
+    const netErr = code => Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error(`connect ${code} SYNTHETIC_SECRET`), { code }),
+    });
+    let ticketAttempts = 0;
+    let loginAttempts = 0;
+    const mockFetch = async url => {
+      if (url === nativeUrl) {
+        ticketAttempts++;
+        if (ticketAttempts === 1) throw netErr('EAI_AGAIN');
+        if (ticketAttempts === 2) throw netErr('ETIMEDOUT');
+        return json({ success: true, obj: { userId, sign: 'SYNTHETIC_TICKET_OK' } });
+      }
+      loginAttempts++;
+      if (loginAttempts === 1) throw netErr('ECONNRESET');
+      return loginResponse('SYNTHETIC_SESSION_RETRY_OK');
+    };
+    const cookie = await resolveAccountCookie(account(), mockFetch);
+    assert.match(cookie, /sessionId=SYNTHETIC_SESSION_RETRY_OK/);
+    assert.equal(ticketAttempts, 3);
+    assert.equal(loginAttempts, 2);
+
+    // Node 20/24 AggregateError (empty message, undefined code, errors inside .errors) must also retry.
+    const aggErr = Object.assign(new TypeError('fetch failed'), {
+      cause: new AggregateError(
+        [Object.assign(new Error('connect'), { code: 'ECONNREFUSED' }), Object.assign(new Error('connect'), { code: 'ETIMEDOUT' })],
+        '',
+      ),
+    });
+    let aggCalls = 0;
+    const aggCookie = await resolveAccountCookie(account(), async url => {
+      if (url === nativeUrl) {
+        aggCalls++;
+        if (aggCalls === 1) throw aggErr;
+        return json({ success: true, obj: { userId, sign: 'SYNTHETIC_TICKET_AGG' } });
+      }
+      return loginResponse('SYNTHETIC_SESSION_AGG');
+    });
+    assert.match(aggCookie, /sessionId=SYNTHETIC_SESSION_AGG/);
+    assert.equal(aggCalls, 2);
+
+    // Exhausting retries on persistent ECONNREFUSED fails cleanly with 3 attempts and no secret exposure.
+    let persistentCalls = 0;
+    await assert.rejects(
+      resolveAccountCookie(account(), async () => {
+        persistentCalls++;
+        throw netErr('ECONNREFUSED');
+      }),
+      error => /取票连接失败/.test(error.message) && !error.message.includes('SYNTHETIC'),
+    );
+    assert.equal(persistentCalls, 3);
+  } finally {
+    delete process.env.SF_NETWORK_RETRY_MS;
+  }
+});

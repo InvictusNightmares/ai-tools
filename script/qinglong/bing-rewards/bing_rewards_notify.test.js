@@ -18,6 +18,7 @@ const {
   parseRunEnd,
   createLogCollector,
   detectLoginPromptAlert,
+  diagnoseFailure,
   summarize,
   childEnvironment,
 } = require('./bing_rewards_notify');
@@ -225,7 +226,7 @@ test('childEnvironment isolates unrelated secrets and derives account proxy from
   assert.equal(child.weilai, undefined);
   assert.equal(child.GLADOS_COOKIE, undefined);
 
-  assert.equal(child.ACCOUNT_1_LANG_CODE, 'zh-CN');
+  assert.equal(child.ACCOUNT_1_LANG_CODE, 'en-US');
   assert.equal(child.ACCOUNT_1_GEO_LOCALE, 'auto');
   assert.equal(child.ACCOUNT_1_SAVE_FINGERPRINT_MOBILE, 'true');
   assert.equal(child.ACCOUNT_1_SAVE_FINGERPRINT_DESKTOP, 'true');
@@ -233,7 +234,9 @@ test('childEnvironment isolates unrelated secrets and derives account proxy from
   assert.equal(child.ACCOUNT_1_PROXY_PORT, '7898');
   assert.equal(child.ACCOUNT_1_PROXY_HTTP, 'true');
 
-  // Explicit per-account proxy must not be overwritten.
+  // Explicit per-account language and proxy must not be overwritten.
+  const withCustomLang = childEnvironment({ ...env, ACCOUNT_1_LANG_CODE: 'zh-CN' });
+  assert.equal(withCustomLang.ACCOUNT_1_LANG_CODE, 'zh-CN');
   assert.equal(child.ACCOUNT_2_PROXY_URL, 'http://127.0.0.1');
   assert.equal(child.ACCOUNT_2_PROXY_PORT, '1080');
   assert.equal(child.FORCE_HEADLESS, '1');
@@ -359,7 +362,135 @@ test('bing_rewards_login_input consumes QL_MS_LOGIN_INPUT even with duplicate em
   }
 });
 
-test('config.example.json preserves anti-restriction pacing and all enabled workers', () => {
+test('diagnoseFailure ignores https:// URLs and transient recovered warnings, while summarize returns exitCode 0 for healthy partial runs', () => {
+  // Bare https:// URLs must never trigger the network error diagnosis.
+  assert.equal(
+    diagnoseFailure('[INFO] Visited https://rewards.bing.com/status and https://www.bing.com/search', null, []),
+    '请查看青龙任务日志。',
+  );
+  // Real HTTP 5xx or net::ERR errors still trigger the network diagnosis on hard failures.
+  assert.match(diagnoseFailure('[ERROR] Request failed with HTTP 502 Bad Gateway', null, []), /网页或网络访问失败/);
+  assert.match(diagnoseFailure('[ERROR] page.goto failed: net::ERR_CONNECTION_RESET', null, []), /网页或网络访问失败/);
+
+  // Real partial run that earned points despite a recovered warning timeout and unconfirmed minor offers -> exitCode 0.
+  const healthyPartial = summarize(
+    [
+      '[REACT-PARSE] Snapshot complete | offers=48 | streaks=3 | streakCounter=12 | level=2',
+      '[WARN] MOBILE [GET-DASHBOARD-DATA] User data source unavailable | via=node-http | path=/api/getuserinfo | attempt=1/4 | message=Request timeout (12483 ms) exceeded.',
+      '[WARN] MOBILE [GET-DASHBOARD-DATA] In-page fetch failed for https://rewards.bing.com/api/getuserinfo: signal timed out',
+      '[ACCOUNT-END] Finished account: [微软账号] | pointsGained=360 | previousBalance=3014 | currentBalance=3374 | durationSeconds=14200.0 | status=partial | reason="Other promotions: balance unchanged; More promotions (Quote of the day): offer not confirmed" | activities: 11 completed, 3 incomplete, 0 unavailable, 4 not applicable',
+      '[RUN-END] Completed all accounts | accountsProcessed=1 | pointsGained=360 | previousBalance=3014 | currentBalance=3374 | runtimeMinutes=236.7 | status=partial',
+    ],
+    0,
+    null,
+  );
+  assert.equal(healthyPartial.title, '微软 Rewards · 部分完成');
+  assert.equal(healthyPartial.exitCode, 0);
+  assert.match(healthyPartial.message, /部分活动未能完成/);
+  assert.doesNotMatch(healthyPartial.message, /网页或网络访问失败/);
+
+  // Partial with zero gained points must still return exitCode 1.
+  const zeroPointsPartial = summarize(
+    [
+      '[ACCOUNT-END] Finished account: [微软账号] | pointsGained=0 | previousBalance=3374 | currentBalance=3374 | durationSeconds=600.0 | status=partial | reason="Other promotions: balance unchanged" | activities: 1 completed, 3 incomplete, 0 unavailable, 0 not applicable',
+      '[RUN-END] Completed all accounts | accountsProcessed=1 | pointsGained=0 | previousBalance=3374 | currentBalance=3374 | runtimeMinutes=10.0 | status=partial',
+    ],
+    0,
+    null,
+  );
+  assert.equal(zeroPointsPartial.title, '微软 Rewards · 部分完成');
+  assert.equal(zeroPointsPartial.exitCode, 1);
+
+  // Partial with app login failure (skipped) must still return exitCode 1.
+  const skippedAppPartial = summarize(
+    [
+      '[LOGIN-APP] Failed to get app access token: oauth redirect failed',
+      '[ACCOUNT-END] Finished account: [微软账号] | pointsGained=150 | previousBalance=1000 | currentBalance=1150 | durationSeconds=5412.0 | status=partial | activities: 4 completed, 0 incomplete, 1 unavailable, 0 not applicable',
+      '[RUN-END] Completed all accounts | accountsProcessed=1 | pointsGained=150 | previousBalance=1000 | currentBalance=1150 | runtimeMinutes=90.2 | status=partial',
+    ],
+    0,
+    null,
+  );
+  assert.equal(skippedAppPartial.exitCode, 1);
+
+  // Partial with rate limit / bot warning must still return exitCode 1 and surface the real cause.
+  const rateLimitedPartial = summarize(
+    [
+      '[WARN] Service rate limit (HTTP 429) hit during search',
+      '[ACCOUNT-END] Finished account: [微软账号] | pointsGained=90 | previousBalance=1000 | currentBalance=1090 | durationSeconds=1800.0 | status=partial | reason="Service rate limit (HTTP 429)" | activities: 2 completed, 2 incomplete, 0 unavailable, 0 not applicable',
+      '[RUN-END] Completed all accounts | accountsProcessed=1 | pointsGained=90 | previousBalance=1000 | currentBalance=1090 | runtimeMinutes=30.0 | status=partial',
+    ],
+    0,
+    null,
+  );
+  assert.equal(rateLimitedPartial.exitCode, 1);
+  assert.match(rateLimitedPartial.message, /HTTP 429/);
+
+  // Partial with 0 completed activities must return exitCode 1.
+  const zeroCompletedPartial = summarize(
+    [
+      '[ACCOUNT-END] Finished account: [微软账号] | pointsGained=10 | previousBalance=1000 | currentBalance=1010 | durationSeconds=60.0 | status=partial | activities: 0 completed, 4 incomplete, 0 unavailable, 0 not applicable',
+      '[RUN-END] Completed all accounts | accountsProcessed=1 | pointsGained=10 | previousBalance=1000 | currentBalance=1010 | runtimeMinutes=1.0 | status=partial',
+    ],
+    0,
+    null,
+  );
+  assert.equal(zeroCompletedPartial.exitCode, 1);
+
+  // Partial where account gets locked or Bing sign-in fails must NEVER exit 0.
+  const lockedAccountPartial = summarize(
+    [
+      '[ACCOUNT-END] Finished account: [微软账号] | pointsGained=150 | previousBalance=1000 | currentBalance=1150 | durationSeconds=3600.0 | status=partial | reason="This account has been locked! Remove from config and restart!" | activities: 5 completed, 2 incomplete, 0 unavailable, 0 not applicable',
+      '[RUN-END] Completed all accounts | accountsProcessed=1 | pointsGained=150 | previousBalance=1000 | currentBalance=1150 | runtimeMinutes=60.0 | status=partial',
+    ],
+    0,
+    null,
+  );
+  assert.equal(lockedAccountPartial.exitCode, 1);
+  assert.match(lockedAccountPartial.message, /锁定或受限/);
+
+  const signInFailedPartial = summarize(
+    [
+      '[ACCOUNT-END] Finished account: [微软账号] | pointsGained=95 | previousBalance=1000 | currentBalance=1095 | durationSeconds=1800.0 | status=partial | reason="Bing sign-in failed at password" | activities: 3 completed, 2 incomplete, 0 unavailable, 0 not applicable',
+      '[RUN-END] Completed all accounts | accountsProcessed=1 | pointsGained=95 | previousBalance=1000 | currentBalance=1095 | runtimeMinutes=30.0 | status=partial',
+    ],
+    0,
+    null,
+  );
+  assert.equal(signInFailedPartial.exitCode, 1);
+  assert.match(signInFailedPartial.message, /--login-setup/);
+
+  // Partial with BOTH skipped App phase AND fatal bot warning must surface BOTH in Feishu message.
+  const skippedPlusBot = summarize(
+    [
+      '[POINTS] App points unavailable',
+      '[WARN] Fraud_UserWarning_BotScore_UX detected',
+      '[ACCOUNT-END] Finished account: [微软账号] | pointsGained=90 | previousBalance=1000 | currentBalance=1090 | durationSeconds=1200.0 | status=partial | activities: 3 completed, 1 incomplete, 1 unavailable, 0 not applicable',
+      '[RUN-END] Completed all accounts | accountsProcessed=1 | pointsGained=90 | previousBalance=1000 | currentBalance=1090 | runtimeMinutes=20.0 | status=partial',
+    ],
+    0,
+    null,
+  );
+  assert.equal(skippedPlusBot.exitCode, 1);
+  assert.match(skippedPlusBot.message, /App 签到未执行/);
+  assert.match(skippedPlusBot.message, /自动化风险/);
+
+  // Long run (>1500 lines) must preserve early 429 / 403 / locked lines in collector highlights.
+  const longCollector = createLogCollector({ tailLimit: 20, highlightLimit: 50 });
+  longCollector.push('[WARN] Service rate limit during browser request');
+  for (let i = 0; i < 1500; i++) longCollector.push(`[SEARCH] regular line #${i}`);
+  longCollector.push(
+    '[ACCOUNT-END] Finished account: [微软账号] | pointsGained=50 | previousBalance=1000 | currentBalance=1050 | durationSeconds=5000.0 | status=partial | activities: 2 completed, 2 incomplete, 0 unavailable, 0 not applicable',
+  );
+  longCollector.push(
+    '[RUN-END] Completed all accounts | accountsProcessed=1 | pointsGained=50 | previousBalance=1000 | currentBalance=1050 | runtimeMinutes=83.3 | status=partial',
+  );
+  const longRateLimited = summarize(longCollector.getLines(), 0, null);
+  assert.equal(longRateLimited.exitCode, 1);
+  assert.match(longRateLimited.message, /HTTP 429/);
+});
+
+test('config.example.json preserves anti-restriction pacing and disables known-spinning edge activities', () => {
   const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.example.json'), 'utf8'));
   assert.equal(RANDOM_START_MAX_SECONDS, 3 * 60 * 60);
   assert.equal(cfg.headless, true);
@@ -375,9 +506,13 @@ test('config.example.json preserves anti-restriction pacing and all enabled work
   assert.equal(cfg.searchSettings.searchResultVisitTime, '20sec');
   assert.deepEqual(cfg.searchSettings.searchDelay, { min: '6min', max: '12min' });
   assert.deepEqual(cfg.searchSettings.readDelay, { min: '6min', max: '11min' });
-  assert.equal(cfg.experimental.edgeBrowsing, true);
+  assert.equal(cfg.experimental.edgeBrowsing, false);
+  assert.equal(cfg.activities.urlReward, true);
+  assert.equal(cfg.activities.searchOnBing, false);
+  const disabledWorkers = new Set(['doPunchCards', 'doActivateSearchPerk', 'doVisualSearch']);
   for (const [worker, enabled] of Object.entries(cfg.workers)) {
-    assert.equal(enabled, true, `expected worker ${worker} to be enabled`);
+    const expected = !disabledWorkers.has(worker);
+    assert.equal(enabled, expected, `expected worker ${worker} to be ${expected}`);
   }
   assert.equal(parseRunEnd('[RUN-END] invalid line'), null);
 });

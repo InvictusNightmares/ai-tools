@@ -2,11 +2,15 @@
 """Unit tests for the agentbox-ctyun keepalive watchdog."""
 
 import datetime as dt
+import http.client
 import importlib.util
+import io
 import json
 import pathlib
 import tempfile
 import unittest
+import urllib.error
+from unittest import mock
 
 MODULE_PATH = pathlib.Path(__file__).with_name("monitor.py")
 SPEC = importlib.util.spec_from_file_location("ctyun_monitor", MODULE_PATH)
@@ -130,6 +134,215 @@ class CtyunMonitorTests(unittest.TestCase):
         )
         self.assertEqual(action, "alert_sent")
         self.assertEqual(sent, [])
+
+    def test_transient_retrying_debounces_single_sample_and_recovers_quietly(self):
+        self.write_health("retrying", 5)
+        verdict = monitor.evaluate("agentbox-ctyun", self.health, self.now, 240, lambda _: (True, "running:healthy"))
+        self.assertFalse(verdict["ok"])
+        sent = []
+        sender = lambda t, m: sent.append((t, m)) or f"mid-{len(sent)}"
+
+        # First retrying sample while container is still healthy -> record streak=1, no alert
+        a1, st1 = monitor.decide_and_act(verdict, monitor._default_state(), self.now, 3600, "agentbox", sender)
+        self.assertEqual(a1, "retrying_pending")
+        self.assertEqual(st1["status"], "healthy")
+        self.assertEqual(st1["retrying_streak"], 1)
+        self.assertEqual(sent, [])
+
+        # Next sample recovers -> resets streak quietly, no false recovery alert
+        t2 = self.now + dt.timedelta(minutes=5)
+        self.now = t2
+        self.write_health("connected", 5)
+        ok_verdict = monitor.evaluate("agentbox-ctyun", self.health, t2, 240, lambda _: (True, "running:healthy"))
+        a2, st2 = monitor.decide_and_act(ok_verdict, st1, t2, 3600, "agentbox", sender)
+        self.assertEqual(a2, "healthy_quiet")
+        self.assertEqual(st2["retrying_streak"], 0)
+        self.assertEqual(sent, [])
+
+    def test_consecutive_retrying_alerts_on_second_sample_despite_fresh_timestamp(self):
+        sent = []
+        sender = lambda t, m: sent.append((t, m)) or f"mid-{len(sent)}"
+
+        # Sample 1: retrying with fresh 5s timestamp (Program.cs refreshes Time every 60s)
+        self.write_health("retrying", 5)
+        v1 = monitor.evaluate("agentbox-ctyun", self.health, self.now, 240, lambda _: (True, "running:healthy"))
+        a1, st1 = monitor.decide_and_act(v1, monitor._default_state(), self.now, 3600, "agentbox", sender)
+        self.assertEqual(a1, "retrying_pending")
+        self.assertEqual(st1["retrying_streak"], 1)
+        self.assertEqual(len(sent), 0)
+
+        # Sample 2 (5 minutes later, still fresh timestamp) -> streak=2 -> alert!
+        t2 = self.now + dt.timedelta(minutes=5)
+        self.now = t2
+        self.write_health("retrying", 8)
+        v2 = monitor.evaluate("agentbox-ctyun", self.health, t2, 240, lambda _: (True, "running:healthy"))
+        a2, st2 = monitor.decide_and_act(v2, st1, t2, 3600, "agentbox", sender)
+        self.assertEqual(a2, "alert_sent")
+        self.assertEqual(st2["status"], "alerting")
+        self.assertEqual(st2["retrying_streak"], 2)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("第 2 次", sent[0][1])
+
+        # Sample 3 within cooldown -> suppressed, but retrying_streak keeps incrementing
+        t3 = t2 + dt.timedelta(minutes=5)
+        self.now = t3
+        self.write_health("retrying", 6)
+        v3 = monitor.evaluate("agentbox-ctyun", self.health, t3, 240, lambda _: (True, "running:healthy"))
+        a3, st3 = monitor.decide_and_act(v3, st2, t3, 3600, "agentbox", sender)
+        self.assertEqual(a3, "suppressed_cooldown")
+        self.assertEqual(st3["retrying_streak"], 3)
+        self.assertEqual(len(sent), 1)
+
+        # Sample 4 after cooldown -> re-alerts with accurate streak count (4, not frozen at 3)
+        t3b = t2 + dt.timedelta(seconds=3601)
+        self.now = t3b
+        self.write_health("retrying", 6)
+        v3b = monitor.evaluate("agentbox-ctyun", self.health, t3b, 240, lambda _: (True, "running:healthy"))
+        a3b, st3b = monitor.decide_and_act(v3b, st3, t3b, 3600, "agentbox", sender)
+        self.assertEqual(a3b, "alert_sent")
+        self.assertEqual(st3b["retrying_streak"], 4)
+        self.assertIn("第 4 次", sent[-1][1])
+        self.assertEqual(len(sent), 2)
+
+        # Recovery after alerting -> notifies and resets streak
+        t4 = t3b + dt.timedelta(minutes=5)
+        self.now = t4
+        self.write_health("connected", 4)
+        v4 = monitor.evaluate("agentbox-ctyun", self.health, t4, 240, lambda _: (True, "running:healthy"))
+        a4, st4 = monitor.decide_and_act(v4, st3b, t4, 3600, "agentbox", sender)
+        self.assertEqual(a4, "recovered_notified")
+        self.assertEqual(st4["status"], "healthy")
+        self.assertEqual(st4["retrying_streak"], 0)
+        self.assertEqual(len(sent), 3)
+
+    def test_retrying_with_unhealthy_container_or_fatal_state_alerts_immediately(self):
+        sent = []
+        sender = lambda t, m: sent.append((t, m)) or f"mid-{len(sent)}"
+        self.write_health("retrying", 5)
+        v_unhealthy = monitor.evaluate("agentbox-ctyun", self.health, self.now, 240, lambda _: (False, "container_unhealthy:unhealthy"))
+        a1, st1 = monitor.decide_and_act(v_unhealthy, monitor._default_state(), self.now, 3600, "agentbox", sender)
+        self.assertEqual(a1, "alert_sent")
+        self.assertEqual(st1["retrying_streak"], 0)
+        self.assertEqual(len(sent), 1)
+
+        self.write_health("login-required", 5)
+        v_fatal = monitor.evaluate("agentbox-ctyun", self.health, self.now, 240, lambda _: (True, "running:healthy"))
+        a2, st2 = monitor.decide_and_act(v_fatal, monitor._default_state(), self.now, 3600, "agentbox", sender)
+        self.assertEqual(a2, "alert_sent")
+        self.assertEqual(st2["retrying_streak"], 0)
+        self.assertEqual(len(sent), 2)
+
+    def test_network_error_during_send_is_caught_and_preserves_retryable_state(self):
+        def failing_sender(_t, _m):
+            raise urllib.error.URLError("temporary dns failure")
+
+        self.write_health("retrying", 5)
+        v = monitor.evaluate("agentbox-ctyun", self.health, self.now, 240, lambda _: (True, "running:healthy"))
+        st_pending = {**monitor._default_state(), "retrying_streak": 1}
+        a_fail, st_after = monitor.decide_and_act(v, st_pending, self.now, 3600, "agentbox", failing_sender)
+        self.assertEqual(a_fail, "alert_notify_failed")
+        self.assertEqual(st_after["status"], "healthy")
+        self.assertEqual(st_after["retrying_streak"], 2)
+
+        # Recovery send failure keeps status=alerting so next run retries recovery notification
+        self.write_health("connected", 5)
+        ok_v = monitor.evaluate("agentbox-ctyun", self.health, self.now, 240, lambda _: (True, "running:healthy"))
+        alerting_state = {"status": "alerting", "reason": "health=health_stale", "reason_key": "health=health_stale", "last_alert_ts": 100, "retrying_streak": 0}
+        a_rec_fail, st_rec = monitor.decide_and_act(ok_v, alerting_state, self.now, 3600, "agentbox", failing_sender)
+        self.assertEqual(a_rec_fail, "recovery_notify_failed")
+        self.assertEqual(st_rec["status"], "alerting")
+
+    def test_feishu_post_json_retries_transient_errors_and_reuses_message_uuid(self):
+        class FakeResp:
+            def __init__(self, payload: dict):
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def read(self):
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        seen_uuids = []
+        sleeps = []
+        calls = {"auth": 0, "msg": 0}
+
+        def fake_urlopen(req, timeout=20):
+            if "tenant_access_token" in req.full_url:
+                calls["auth"] += 1
+                if calls["auth"] == 1:
+                    raise urllib.error.URLError("EAI_AGAIN")
+                return FakeResp({"code": 0, "tenant_access_token": "tok-synth"})
+            calls["msg"] += 1
+            body = json.loads(req.data.decode("utf-8"))
+            seen_uuids.append(body["uuid"])
+            if calls["msg"] == 1:
+                raise urllib.error.HTTPError(req.full_url, 502, "Bad Gateway", {}, io.BytesIO(b""))
+            if calls["msg"] == 2:
+                raise TimeoutError("timed out")
+            return FakeResp({"code": 0, "data": {"message_id": "om_synth_1"}})
+
+        env = {
+            "FEISHU_APP_ID": "cli_synth",
+            "FEISHU_APP_SECRET": "sec_synth",
+            "FEISHU_OPEN_ID": "ou_synth123",
+        }
+        with mock.patch.object(monitor.urllib.request, "urlopen", side_effect=fake_urlopen):
+            msg_id = monitor.send_feishu_direct(
+                "title",
+                "body",
+                env=env,
+                retries=2,
+                backoff_seconds=0.5,
+                sleep_fn=sleeps.append,
+            )
+        self.assertEqual(msg_id, "om_synth_1")
+        self.assertEqual(calls, {"auth": 2, "msg": 3})
+        self.assertEqual(len(set(seen_uuids)), 1, "message retries must reuse idempotency uuid")
+        self.assertEqual(sleeps, [0.5, 0.5, 1.0])
+
+        # 400 Bad Request must NOT retry
+        bad_calls = 0
+
+        def fail_400(req, timeout=20):
+            nonlocal bad_calls
+            bad_calls += 1
+            raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", {}, io.BytesIO(b""))
+
+        with mock.patch.object(monitor.urllib.request, "urlopen", side_effect=fail_400):
+            with self.assertRaises(urllib.error.HTTPError):
+                monitor._feishu_post_json("https://open.feishu.cn/test", {}, retries=2, sleep_fn=lambda _: None)
+        self.assertEqual(bad_calls, 1)
+
+        # http.client.IncompleteRead (mid-body drop, not an OSError) must also retry and stay within bounded timeout
+        inc_calls = 0
+        seen_timeouts = []
+
+        def fail_incomplete_once(req, timeout=10):
+            nonlocal inc_calls
+            inc_calls += 1
+            seen_timeouts.append(timeout)
+            if inc_calls == 1:
+                raise http.client.IncompleteRead(b"partial")
+            return FakeResp({"code": 0, "ok": True})
+
+        with mock.patch.object(monitor.urllib.request, "urlopen", side_effect=fail_incomplete_once):
+            res = monitor._feishu_post_json("https://open.feishu.cn/test", {}, retries=2, sleep_fn=lambda _: None)
+        self.assertEqual(res["ok"], True)
+        self.assertEqual(inc_calls, 2)
+        self.assertEqual(seen_timeouts, [10.0, 10.0])
+
+        # Corrupted non-numeric retrying_streak in state.json must not crash decide_and_act
+        self.write_health("retrying", 5)
+        v_bad = monitor.evaluate("agentbox-ctyun", self.health, self.now, 240, lambda _: (True, "running:healthy"))
+        a_bad, st_bad = monitor.decide_and_act(
+            v_bad, {"status": "healthy", "retrying_streak": "corrupt"}, self.now, 3600, "agentbox", lambda *_: "mid"
+        )
+        self.assertEqual(a_bad, "retrying_pending")
+        self.assertEqual(st_bad["retrying_streak"], 1)
 
 
 if __name__ == "__main__":

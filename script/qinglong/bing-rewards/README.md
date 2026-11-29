@@ -25,17 +25,30 @@
 | `patches/0001-use-global-bing-origin.patch` | 应用于 `bing_rewards/src/constants/urls.ts` | 将 `BING` 由 `https://cn.bing.com` 改回 `https://www.bing.com`，防止代理环境下出现中美 IP 分裂 |
 | `patches/0002-preserve-cookies-on-locale-refresh.patch` | 应用于 `bing_rewards/src/browser/BrowserManager.ts` | 首次 `geoLocale=auto` 自动解析账户区域（如 `zh-CN` → `zh-US`）刷新指纹时保留有效登录 Cookie，避免 `--login-setup` 会话在首日/次日被误丢弃 |
 | `patches/0003-handle-account-interrupt.patch` | 应用于 `bing_rewards/src/browser/auth/Login*.ts` | 识别并自动跳过 `account.live.com/interrupt/*`（如 `credentialaction`）可选提示插页，若遇不可跳过提示则记录脱敏标题与按钮并快速退出 |
-| `ql_run.sh` | `/srv/agentbox/qinglong/data/scripts/bing_rewards/ql_run.sh` | 青龙定时任务入口（`task bing_rewards/ql_run.sh`） |
-| `config.example.json` | `/srv/agentbox/qinglong/data/scripts/bing_rewards/config.json`（`0600`） | 全开 worker + 慢速防风控参数配置 |
-| `bing_rewards_notify.js` | `/srv/agentbox/qinglong/data/scripts/bing_rewards_notify.js` | 随机启动延迟、代理/凭据隔离、中英文日志汇总、连续天数统计、非致命飞书推送、`--dry-run` / `--login-setup` |
+| `ql_run.sh` | `/srv/agentbox/qinglong/data/scripts/bing_rewards/ql_run.sh` | 青龙定时任务入口（`task bing_rewards/ql_run.sh`），含代理环境变量兜底 |
+| `config.example.json` | `/srv/agentbox/qinglong/data/scripts/bing_rewards/config.json`（`0600`） | 10 个核心 worker + 慢速防风控参数配置（关闭已知空转的边缘活动） |
+| `bing_rewards_notify.js` | `/srv/agentbox/qinglong/data/scripts/bing_rewards_notify.js` | 随机启动延迟、代理/凭据隔离、默认 `en-US` 回退、精准错误诊断与合理 `partial` 退出码、连续天数统计、非致命飞书推送、`--dry-run` / `--login-setup` |
 | `bing_rewards_login_input.js` | `/srv/agentbox/qinglong/data/scripts/bing_rewards_login_input.js` | `--login-setup` 预加载桥接，轮询青龙 SQLite 中 `QL_MS_LOGIN_INPUT` 并原子清空 |
-| `bing_rewards_notify.test.js` | 仅仓库离线回归 | 覆盖脱敏、中英文日志汇总、连续天数、环境隔离、代理派生与 SQLite 验证码原子消费 |
+| `bing_rewards_notify.test.js` | 仅仓库离线回归 | 覆盖脱敏、中英文日志汇总、精准故障诊断与退出码判定、连续天数、环境隔离、代理派生与 SQLite 验证码原子消费 |
 
 ## 防风控与关键配置说明
 
 - **随机启动窗口**：青龙定时为 `15 9 * * *`（北京时间 09:15 触发），`bing_rewards_notify.js` 默认随机等待 `0–180` 分钟（覆盖 `09:15–12:15`），仅在显式传入 `--now`、`--login-setup` 或 `--dry-run` 时跳过随机等待。
-- **慢速节奏（严禁为图快缩短）**：`config.example.json` 保持 `rewardsMode: "browser"`、`clusters: 1`、`parallelSearching: false`、`clusterSearch: false`、`searchDelay: 6min–12min`、`readDelay: 6min–11min`、`searchResultVisitTime: 20sec`、`globalTimeout: "50sec"`、`maxBonusSearches: 10`、`continueOnBotWarning: false`，同时开启全部 13 个 worker、`ensureStreakProtection: true`、`autoClaimPunchcardRewards: true`、`experimental.edgeBrowsing: true`。
-- **同区域一致代理**：
+- **慢速节奏（严禁为图快缩短）**：`config.example.json` 保持 `rewardsMode: "browser"`、`clusters: 1`、`parallelSearching: false`、`clusterSearch: false`、`searchDelay: 6min–12min`、`readDelay: 6min–11min`、`searchResultVisitTime: 20sec`、`globalTimeout: "50sec"`、`maxBonusSearches: 10`、`continueOnBotWarning: false`、`ensureStreakProtection: true`、`autoClaimPunchcardRewards: true`；为消除在 US 代理环境下持续空转约 91 分钟且无法确认的边缘任务，已关闭 `experimental.edgeBrowsing`、`doPunchCards`、`doVisualSearch`、`doActivateSearchPerk` 与 `activities.searchOnBing`，保留其余 10 个核心 worker 与 `activities.urlReward: true`。
+- **语言对齐与精准结果判定**：
+  - 若青龙环境变量未单独配置 `ACCOUNT_N_LANG_CODE`，`bing_rewards_notify.js` 默认回退为 `en-US`（与海外出口区域对齐，避免中英文混合卡片重复匹配）。
+  - `diagnoseFailure()` 仅匹配真实 `HTTP 4xx/5xx` 或明确网络错误码（不再用宽泛 `/HTTP/i` 误匹配任意 `https://` URL），在 `partial` 场景仅基于真实致命原因诊断，不被已重试恢复的非致命超时误导。
+  - 退出码策略：上游退出码为 `0`、`pointsGained > 0`、无登录/风控/限流/账号失败、核心流程已跑完（仅少量边缘活动未确认致上游报 `status=partial`）时返回退出码 `0`；出现 `pointsGained <= 0`、App/桌面阶段跳过、429/401/403/风控或账号失败时仍返回退出码 `1`。
+- **同区域一致代理（含青龙 2.24.0 PM2 代理修复）**：
+  - 青龙 2.24.0 经 PM2 调度定时任务时会清空容器环境变量中的 `HTTP_PROXY`/`HTTPS_PROXY`。必须在 `/srv/agentbox/qinglong/data/config/config.sh` 显式导出代理与完整 `NO_PROXY`/`no_proxy`（不要写入仅容器启动执行的 `extra.sh`，也不要只填 `ProxyUrl`），同时 `ql_run.sh` 亦保留同名环境变量兜底：
+    ```bash
+    export HTTP_PROXY="http://172.18.0.1:7898"
+    export HTTPS_PROXY="http://172.18.0.1:7898"
+    export http_proxy="http://172.18.0.1:7898"
+    export https_proxy="http://172.18.0.1:7898"
+    export NO_PROXY="localhost,127.0.0.1,::1,172.18.0.0/16,172.19.0.0/16,.ts.net,perkradar,agentbox-headless-chrome,headless-chrome"
+    export no_proxy="$NO_PROXY"
+    ```
   - `bing_rewards_notify.js` 会把容器的 `HTTP_PROXY` / `HTTPS_PROXY` 自动映射为 `ACCOUNT_N_PROXY_URL` / `ACCOUNT_N_PROXY_PORT` / `ACCOUNT_N_PROXY_HTTP=true`（若用户未单独配置账号代理），保证 Patchright Chromium 与 `impit` HTTP 客户端均显式走主代理。
   - `patches/0001-use-global-bing-origin.patch` 把上游分叉中面向国内直连的 `https://cn.bing.com` 还原为 `https://www.bing.com`，避免主代理的分流规则把 `cn.bing.com` 放行直连而把 `rewards.bing.com` 走海外代理，造成跨区 IP 触发微软限制。
 

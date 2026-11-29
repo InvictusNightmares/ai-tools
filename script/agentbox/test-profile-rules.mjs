@@ -40,10 +40,14 @@ test('online subscription routing survives local enhancements and future refresh
           { name: 'SG-Vless', type: 'vless', server: 'sg.example.test', port: 443, tls: true, servername: 'sg-tls.example.test' },
           { name: 'SG-Hysteria2', type: 'hysteria2', server: 'sg.example.test', port: 443 },
           { name: 'SG-Vless-US-Hysteria2', type: 'vless', server: 'sg.example.test', port: 443, tls: true, 'dialer-proxy': 'US-Hysteria2' },
+          { name: 'Chained-AutoHy2', type: 'vless', server: 'sg.example.test', port: 443, tls: true, 'dialer-proxy': 'Auto-Hysteria2' },
         ],
         'proxy-groups': [
-          { name: 'Auto', type: 'fallback', proxies: ['US-Vless', 'US-Hysteria2'] },
-          { name: 'PROXY', type: 'select', proxies: ['Auto', 'US-Vless', 'US-Hysteria2'] },
+          { name: 'Auto-Vless', type: 'select', 'include-all-proxies': true, filter: '^(US-)?Vless$', 'empty-fallback': 'REJECT' },
+          { name: 'Auto-Hysteria2', type: 'select', 'include-all-proxies': true, filter: '^(US-)?Hysteria2$', 'empty-fallback': 'REJECT' },
+          { name: 'Hy2-Only-Aux', type: 'url-test', proxies: ['US-Hysteria2', 'SG-Hysteria2'], interval: 180 },
+          { name: 'Auto', type: 'fallback', proxies: ['Auto-Vless', 'Auto-Hysteria2', 'Hy2-Only-Aux'], url: 'https://www.gstatic.com/generate_204', interval: 180, lazy: true },
+          { name: 'PROXY', type: 'select', proxies: ['Auto', 'US-Vless', 'US-Hysteria2', 'Hy2-Only-Aux'] },
         ],
         'rule-providers': { ads: { type: 'inline', behavior: 'domain', payload: ['ads.example'] } },
         rules: [
@@ -83,11 +87,22 @@ test('online subscription routing survives local enhancements and future refresh
         assert.ok(actual.tun['route-exclude-address'].includes('198.51.100.9/32'));
         assert.equal(actual.dns.listen, port === 7898 ? '0.0.0.0:53' :
           port === 7897 ? '127.0.0.1:1054' : '127.0.0.1:1053');
+
+        // Hysteria2 nodes, chained relays depending on them/Auto-Hysteria2, and emptied auxiliary groups must be stripped.
+        assert.equal(actual.proxies.some((p) => p.type === 'hysteria2'), false);
+        assert.deepEqual(actual.proxies.map((p) => p.name), ['US-Vless-SG-Hysteria2', 'US-Vless', 'SG-Vless']);
+        assert.equal(actual['proxy-groups'].some((g) => g.name === 'Auto-Hysteria2'), false);
+        assert.equal(actual['proxy-groups'].some((g) => g.name === 'Hy2-Only-Aux'), false);
+        const autoGroup = actual['proxy-groups'].find((g) => g.name === 'Auto');
+        assert.deepEqual(autoGroup.proxies, ['Auto-Vless']);
+        assert.equal(autoGroup.interval, 300);
+
         const usGroup = actual['proxy-groups'].find((g) => g.name === 'AGENTBOX-US');
-        assert.deepEqual(usGroup.proxies, ['US-Vless', 'US-Hysteria2']);
         if (port === 7897) {
+          assert.equal(usGroup, undefined, 'bootstrap must not generate redundant AGENTBOX-US health checks');
           const bsGroup = actual['proxy-groups'].find((g) => g.name === 'AGENTBOX-BOOTSTRAP');
-          assert.deepEqual(bsGroup.proxies, ['US-Vless', 'US-Hysteria2', 'SG-Vless', 'SG-Hysteria2']);
+          assert.deepEqual(bsGroup.proxies, ['US-Vless', 'SG-Vless']);
+          assert.equal(bsGroup.interval, 300);
           assert.deepEqual(actual['proxy-groups'].find((g) => g.name === 'PROXY'), {
             name: 'PROXY', type: 'select', proxies: ['AGENTBOX-BOOTSTRAP'],
           });
@@ -96,7 +111,12 @@ test('online subscription routing survives local enhancements and future refresh
             'https://8.8.8.8/dns-query#AGENTBOX-BOOTSTRAP',
           ]);
         } else {
-          assert.deepEqual(actual['proxy-groups'].filter((g) => g.name !== 'AGENTBOX-US'), source['proxy-groups']);
+          assert.deepEqual(usGroup.proxies, ['US-Vless']);
+          assert.equal(usGroup.interval, 300);
+          assert.equal(actual['proxy-groups'].find((g) => g.name === 'AGENTBOX-BOOTSTRAP'), undefined);
+          assert.deepEqual(actual['proxy-groups'].find((g) => g.name === 'PROXY'), {
+            name: 'PROXY', type: 'select', proxies: ['Auto', 'US-Vless'],
+          });
           assert.deepEqual(actual.dns.nameserver, [
             'https://1.1.1.1/dns-query#AGENTBOX-US',
             'https://8.8.8.8/dns-query#AGENTBOX-US',
@@ -104,6 +124,21 @@ test('online subscription routing survives local enhancements and future refresh
         }
       }
     }
+
+    // Hysteria2-only primary node must fail closed instead of silently degrading.
+    put('hy2-only.yaml', {
+      proxies: [
+        { name: 'US-Hysteria2', type: 'hysteria2', server: 'us.example.test', port: 443 },
+        { name: 'SG-Vless', type: 'vless', server: 'sg.example.test', port: 443, tls: true },
+      ],
+      'proxy-groups': [{ name: 'PROXY', type: 'select', proxies: ['US-Hysteria2'] }],
+      rules: ['MATCH,PROXY'],
+    });
+    assert.throws(() => {
+      execFileSync(process.execPath, [path.join(here, 'agentbox-profile-compiler.js'), '--bundle', bundle,
+        '--source', path.join(bundle, 'hy2-only.yaml'), '--port', '7898', '--output', path.join(bundle, 'fail.yaml')],
+        { stdio: 'pipe' });
+    });
   } finally {
     rmSync(bundle, { recursive: true, force: true });
   }

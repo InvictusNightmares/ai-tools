@@ -18,3 +18,4 @@
 - 定时任务命令使用 `task <相对路径>`，例如 `task glados-checkin/glados_checkin.py`。
 - 通知复用青龙现有飞书私聊变量 `QL_FEISHU_APP_ID`、`QL_FEISHU_APP_SECRET`、`QL_FEISHU_OPEN_ID`。
 - 脚本内的相对私有配置路径以**部署后的脚本目录**为准，不以仓库目录为准。
+- **青龙 2.24.0 定时任务代理**：PM2 调起 `task` 时会清空容器环境的 `HTTP_PROXY`/`HTTPS_PROXY`，需在 `/ql/data/config/config.sh` 显式 `export HTTP_PROXY/HTTPS_PROXY/http_proxy/https_proxy="http://172.18.0.1:7898"` 及完整 `NO_PROXY`/`no_proxy`（含 `172.18.0.0/16,172.19.0.0/16,.ts.net,perkradar,agentbox-headless-chrome,headless-chrome`），模板见 [common/README.md](./common/README.md)。

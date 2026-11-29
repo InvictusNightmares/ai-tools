@@ -20,7 +20,7 @@
     "doDailySet": true,
     "doClaimBonusPoints": true,
     "doMorePromotions": true,
-    "doPunchCards": true,
+    "doPunchCards": false,
     "doAppPromotions": true,
     "doOtherPromotions": true,
     "doDesktopSearch": true,
@@ -28,12 +28,12 @@
     "doBonusSearches": true,
     "doDailyCheckIn": true,
     "doReadToEarn": true,
-    "doActivateSearchPerk": true,
-    "doVisualSearch": true
+    "doActivateSearchPerk": false,
+    "doVisualSearch": false
   },
   "activities": {
     "urlReward": true,
-    "searchOnBing": true
+    "searchOnBing": false
   },
   "searchOnBingLocalQueries": false,
   "globalTimeout": "50sec",
@@ -61,7 +61,7 @@
   },
   "experimental": {
     "blockMedia": false,
-    "edgeBrowsing": true,
+    "edgeBrowsing": false,
     "browserSearchApiReport": false
   },
   "debugLogs": false,

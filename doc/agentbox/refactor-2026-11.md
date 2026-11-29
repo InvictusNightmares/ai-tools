@@ -29,8 +29,8 @@ flowchart LR
   end
 
   subgraph Proxy[双 Mihomo + egress.nft]
-    MMain[mihomo :7898 + TUN ab-us + DNS :53<br/>海外 Auto 主备 / 国内 DIRECT]
-    MBoot[mihomo-bootstrap :7897 + DNS :1054<br/>主出口主备 -> 备用出口主备 fallback]
+    MMain[mihomo :7898 + TUN ab-us + DNS :53<br/>海外 Auto-Vless / 国内 DIRECT]
+    MBoot[mihomo-bootstrap :7897 + DNS :1054<br/>主出口 VLESS -> 备用出口 VLESS fallback]
     Socat[agentbox-container-proxy<br/>172.18.0.1:7898 backlog=128]
   end
 
@@ -50,8 +50,8 @@ flowchart LR
 
 ### 2.1 主代理 `mihomo (7898)`
 
-- **路由策略**：完整保留统一在线订阅中的分流规则与广告规则集：
-  - 海外流量默认走 `Auto`（主出口 `VLESS` 主 → `Hysteria2` 备），并拦截海外 UDP/443 QUIC（两段 `AND,((NETWORK,UDP),(DST-PORT,443),...),REJECT`），迫使海外站点即时回落 HTTP/2，国内 QUIC 仍放行。
+- **路由策略**：完整保留统一在线订阅中的分流规则与广告规则集，并面向 `agentbox` 剔除在当前云网络上 100% 超时的 `Hysteria2` UDP 节点（含级联 `dialer-proxy` 依赖）及 `Auto-Hysteria2` 分组：
+  - 海外流量默认走 `Auto`（`Auto-Vless` 主出口 VLESS TCP，健康检查 `interval: 300`），并保留拦截海外 UDP/443 QUIC 的两段规则（`AND,((NETWORK,UDP),(DST-PORT,443),...),REJECT`），迫使海外站点即时回落 HTTP/2，国内 QUIC 仍放行。
   - 国内业务与大流量静态包下载（APT 镜像源、签到业务、飞书开放平台、云桌面保活接口等）走宿主机自身网络 `DIRECT`。
   - Docker 守护进程（`/etc/docker/daemon.json`）拉取镜像走 `http://127.0.0.1:7898`，不占用救生代理通道。
 - **全局与 DNS 零泄露调优**：
@@ -60,13 +60,13 @@ flowchart LR
     - `geosite:cn,private` 及常见 NTP/连通性检测域名走**纯 IP 国内 DoH**（`https://223.5.5.5/dns-query#DIRECT`、`https://1.12.12.12/dns-query#DIRECT`），无需任何明文 UDP/53 引导查询。
     - `+.tailnet-domain` 走 `100.100.100.100#tailscale0`。
     - 其余海外域名（含 STUN，已移除国内 `nameserver-policy` 中的 STUN 通配符以防泄露）100% 走 `https://1.1.1.1/dns-query#AGENTBOX-US` 与 `https://8.8.8.8/dns-query#AGENTBOX-US`。
-    - `AGENTBOX-US` 仅筛选直连主出口节点（`VLESS` 优先、`Hysteria2` 备用），排除跨区中转节点混入。
+    - `AGENTBOX-US` 仅在非 `7897` 实例生成（`interval: 300`），仅筛选直连主出口 `VLESS` 节点，排除 `Hysteria2` 与跨区中转节点混入。
 
 ### 2.2 救生代理 `mihomo-bootstrap (7897)`
 
 - 专供 `tailscaled.service` 与订阅刷新（`update-agentbox-proxy`）。
 - 通过私有 `/etc/agentbox-profile/agentbox-policy.yaml` 的 `proxy-server`（主出口）与 `fallback-servers`（备用出口）将节点域名解析前即钉死为字面 IPv4 并保留原 TLS/Reality SNI，同时把所有代理入口 IPv4 加入主代理 TUN `route-exclude-address`，避免救生链路被主 TUN 劫持。
-- 在 `7897` 中自动生成 `AGENTBOX-BOOTSTRAP`（`type: fallback`、`interval: 120`、`lazy: false`），按「主出口 VLESS → 主出口 Hysteria2 → 备用出口 VLESS → 备用出口 Hysteria2」顺序容灾，并将 `7897` 的 `PROXY` 组直接指向 `AGENTBOX-BOOTSTRAP`、海外 DNS 走 `#AGENTBOX-BOOTSTRAP`。即便主出口维护或 SNI 轮换，Tailscale 与订阅自愈仍可自动切至备用出口保持在线。
+- 在 `7897` 中**不再生成冗余的 `AGENTBOX-US`**，仅生成 `AGENTBOX-BOOTSTRAP`（`type: fallback`、`interval: 300`、`lazy: false`），按「主出口 VLESS → 备用出口 VLESS」顺序容灾（已剔除 `Hysteria2` 与 `Auto-Hysteria2`），并将 `7897` 的 `PROXY` 组直接指向 `AGENTBOX-BOOTSTRAP`、海外 DNS 走 `#AGENTBOX-BOOTSTRAP`。即便主出口维护或 SNI 轮换，Tailscale 与订阅自愈仍可自动切至备用出口保持在线。
 
 ### 2.3 防火墙、容器代理与刷新器修复
 
@@ -82,7 +82,7 @@ flowchart LR
 | `/etc/resolv.conf` 防覆写 | 写入 `nameserver 127.0.0.1` + Tailnet search + `timeout:3 attempts:2`，保留 `/etc/dhcpcd.conf` 的 `nohook resolv.conf` 与 `tailscale set --accept-dns=false`，并加 `chattr +i` 防护 | 需主动修改时先执行 `chattr -i /etc/resolv.conf`，改完再恢复 `+i` |
 | 时钟同步与防时间倒流 | 将 `/etc/systemd/timesyncd.conf.d/90-agentbox.conf` 权限由 `0600` 修正为 `0644`（使 `systemd-timesync` 用户可读，`ConnectionRetrySec=5s`）；启用 `systemd-time-wait-sync.service`（加 `TimeoutStartSec=45s` 防断网无限阻塞）；将 `docker.service` 排序至 `After=mihomo-bootstrap.service mihomo.service time-sync.target` | **严禁执行 `timedatectl set-local-rtc 1`**（虚拟化平台向硬件时钟注入 CST +8h 而系统时区为 `America/Los_Angeles` PST -8h）；重启后所有容器与定时器时间均无倒流 |
 | SSH 仅公钥登录 | 删除 `/etc/ssh/sshd_config.d/01-permitrootlogin.conf`，收紧 `00-agentbox.conf` 为 `PermitRootLogin prohibit-password`、`AuthenticationMethods publickey`、`PasswordAuthentication no` | **严禁锁定 `root` 本地密码**（`passwd -S root` 保持 `P`），确保云控制台 `tty1` 应急登录可用 |
-| 内核网络栈 | 收敛 `/etc/sysctl.d/99-agentbox-network.conf` 并移除 `/etc/modules-load.d/agentbox-network.conf`（`sch_fq_codel` 与 `tcp_cubic` 为内核内建）：采用 `fq_codel + cubic`、`rmem_max`/`wmem_max = 4194304`（4 MB）、`rmem_default`/`wmem_default = 212992`、`tcp_rmem = 4096 131072 4194304`、`tcp_wmem = 4096 16384 2097152`（2 MB）、`tcp_slow_start_after_idle = 1`、`tcp_mtu_probing = 0`、`net.ipv4.ip_nonlocal_bind = 1` | 冷重启后 `ens3`/`tailscale0`/`ab-us` 均原生启用 `fq_codel`、`tcp_bbr`/`sch_fq` 未加载，`tx_errors = 0` 且无 `NETDEV WATCHDOG`；详见 3.1 节 |
+| 内核网络栈 | 收敛 `/etc/sysctl.d/99-agentbox-network.conf`（仓库模板见 [99-agentbox-network.conf](../../script/agentbox/99-agentbox-network.conf)）并移除 `/etc/modules-load.d/agentbox-network.conf`（`sch_fq_codel` 与 `tcp_cubic` 为内核内建）：采用 `fq_codel + cubic`、`rmem_max`/`wmem_max`/`rmem_default`/`wmem_default = 212992`（Debian 默认，避免 UDP 套接字在单队列 `virtio_net` 上放大缓冲）、`tcp_rmem = 4096 131072 4194304`、`tcp_wmem = 4096 16384 2097152`（2 MB）、`tcp_slow_start_after_idle = 1`、`tcp_mtu_probing = 0`、`net.ipv4.ip_nonlocal_bind = 1` | 结合 P0 剔除两套 Mihomo 的 Hysteria2 UDP 探活后，`ens3`/`tailscale0`/`ab-us` 均原生启用 `fq_codel`、`tcp_bbr`/`sch_fq` 未加载，`tx_errors` 与 `NETDEV WATCHDOG` 零新增；详见 3.1 与 3.2 节 |
 | `journald` 限额 | 新增 `/etc/systemd/journald.conf.d/90-agentbox.conf`（`SystemMaxUse=200M`、`RuntimeMaxUse=64M`）并执行 `--vacuum-size=200M` | 日志磁盘占用由 1.8 GB 压降至 ~123 MB |
 | QXL / TTM 死锁治理 | 上一运行周期产生 125,074 次 `[TTM] Buffer eviction failed` 并触发 `fbcon_switch`/`drm_modeset_lock` 与 `systemd-logind` `console_lock` 死锁。新增 `/etc/modprobe.d/90-blacklist-qxl.conf` 与 `/etc/default/grub.d/95-no-qxl.cfg`（`modprobe.blacklist=qxl`），执行 `update-grub` 与 `update-initramfs -u -k all` | 重启后 `qxl`/`ttm` 未加载，系统干净回落至 `(S) VGA+` 控制台且 `agentbox-ctyun` SPICE 保活握手正常；如需回滚，删除两文件并重跑 `update-grub && update-initramfs -u -k all` 后重启（或于 GRUB 5s 菜单临时删去该内核参数） |
 | 弱网交互（Mosh & SSH 复用） | 服务端安装 `mosh-server`，UFW 仅在 `tailscale0` 放行 `60000:61000/udp`；受控客户端安装 `mosh` 并在本地 SSH 配置为该主机开启 `ControlMaster auto` + `ControlPersist 10m` | 服务端 `mosh-server` 与 UFW 已就绪；见第 6 节待办（需在 Tailscale 控制台 ACL 放行 `udp:60000-61000` 并重载客户端 Clash/Tailscale） |
@@ -110,6 +110,39 @@ flowchart LR
   - 最终保留 `/etc/sysctl.d/99-agentbox-network.conf`（`0644`），同时删除 `/etc/modules-load.d/agentbox-network.conf`（Debian 13 内核已内建 `sch_fq_codel` 与 `tcp_cubic`，无需开机加载 `tcp_bbr`/`sch_fq`）；保留 `net.ipv4.ip_nonlocal_bind = 1` 以保障 `private-domain-gateway` 绑定 Tailscale 地址。
   - 提示：`sysctl --system` 修改 `net.core.default_qdisc` 仅影响后续新建网卡，在线切换时需对已上线接口（`ens3`、`tailscale0`、`ab-us`）同步执行 `tc qdisc replace dev <iface> root fq_codel`。
   - 补充边界：以隔离临时 Mihomo 实例分别探测主/备直连节点，主备 `VLESS` 均正常返回 HTTP 204（`0.56s` / `2.45s`），而两条 `Hysteria2` UDP 节点在当前云主机侧均于 5 秒超时（`context deadline exceeded`，常规海外 NTP UDP 可通），因此 `ens3` 未能实测高吞吐 Hysteria2 UDP 压测（期间 `UdpRcvbufErrors` / `UdpSndbufErrors` 均为 `0`）。
+
+### 3.2 2026-11-29 线上事故复盘与 P0/P1/P2 收口修复
+
+2026-11-28 夜间至 2026-11-29 上午连续运行期间暴露出三类线上问题，已按 P0/P1/P2 优先级完成根因定位、代码与仓库同步及线上验证：
+
+1. **P0：`ens3` 周期性 30 秒 `virtio_net` TX Watchdog 假死复盘与根治**
+   - **现象与根因**：冷重启切回 `fq_codel + cubic` 后，短时 TCP 压测虽未复现，但长周期运行期间 `ens3` 仍持续周期性触发 30 秒级 `virtio_net virtio0 ens3: NETDEV WATCHDOG: transmit queue 0 timed out`（当次开机累计 182 次），并直接连带引发同窗口内蔚来签到 DNS `EAI_AGAIN` 与 `agentbox-ctyun` 瞬时重连。定位发现两套 Mihomo（`7898` 与 `7897`）仍在每 120–180 秒并发探活云主机侧 100% 超时的 `Hysteria2` UDP 节点（且 `mihomo-bootstrap` 还冗余生成并探活了 `AGENTBOX-US`），同时 `net.core.rmem_max`/`wmem_max = 4194304` 允许 `tailscaled` STUN 等 UDP 套接字在单队列 256 描述符 `virtio_net` 上放大缓冲，叠加突发 UDP 包触发宿主机侧虚拟网卡 TX 队列停顿。
+   - **修复**：
+     - 更新 [agentbox-profile-compiler.js](../../script/agentbox/agentbox-profile-compiler.js)（同步更新 [test-profile-rules.mjs](../../script/agentbox/test-profile-rules.mjs) 与自测）：面向 `agentbox` 彻底剔除所有 `hysteria2` 节点及依赖它们的 `dialer-proxy` 链式节点、移除 `Auto-Hysteria2` 分组并从 `Auto` 移出该项、仅在 `port !== 7897` 时生成 `AGENTBOX-US`、统一将各健康检查分组 `interval` 放宽至 `300`。
+     - 将 `/etc/sysctl.d/99-agentbox-network.conf` 的 `net.core.rmem_max` 与 `net.core.wmem_max` 回调至 Debian 默认 `212992` 并纳入仓库 [script/agentbox/99-agentbox-network.conf](../../script/agentbox/99-agentbox-network.conf)，执行 `sysctl --system` 即时生效。
+     - 待 09:30 GLaDOS 签到完成（`09:30:16` 完成）后，经独立 systemd 单元执行 `update-agentbox-proxy --force` 原子切换两套配置，消除所有 Hysteria2 探测。
+
+2. **P1：`ctyun-monitor` 连续采样防抖、青龙 2.24.0 PM2 代理丢失与签到脚本瞬态重试**
+   - **`ctyun-monitor` 防抖与飞书重试**：因 `Program.cs` 每 60 秒刷新一次 `health.json` 的 `Time` 字段，不能使用 `age_seconds` 对 `retrying` 防抖。更新 [monitor.py](../../script/agentbox/ctyun/monitor.py)、[agentbox-ctyun-monitor.service](../../script/agentbox/systemd/agentbox-ctyun-monitor.service) 与 [test-monitor.py](../../script/agentbox/ctyun/test-monitor.py)，在 `state.json` 中维护 `retrying_streak` 连续采样计数（冷却期内亦持续累加）：仅当容器仍 `running:healthy` 且状态为 `keepalive_state_retrying` 时，首次命中仅记录 `retrying_streak=1`（`retrying_pending`）不发告警，连续 ≥2 次采样（5–10 分钟）或容器变 `unhealthy`/遇到非 `retrying` 致命异常时立即告警；为飞书发送补齐 2 次短暂退避重试（单次超时 10s、退避 1.5s/3s、覆盖 `URLError`/`HTTPException`/`TimeoutError`/`OSError` 与 429/5xx、同 `uuid` 幂等，配合单元 `TimeoutStartSec=120s`）与异常捕获，防止断网窗口内被 systemd 超时强杀或直接崩溃污染 `systemctl --failed`。
+   - **青龙 2.24.0 PM2 清空代理环境变量**：青龙 2.24.0 由 PM2 调起定时任务时会清空继承自容器的 `HTTP_PROXY`/`HTTPS_PROXY`，而仅配置 `ProxyUrl` 不会导出大写代理变量与 `NO_PROXY`，`extra.sh` 仅在容器启动时执行。已在 `/srv/agentbox/qinglong/data/config/config.sh` 显式追加代理导出块（`task` 每次执行均会 `source config.sh`），并在 [ql_run.sh](../../script/qinglong/bing-rewards/ql_run.sh) 补齐代理环境变量兜底、同步对齐 [compose.yaml](../../script/qinglong/bing-rewards/compose.yaml) 的完整 `NO_PROXY`/`no_proxy`：
+     ```bash
+     export HTTP_PROXY="http://172.18.0.1:7898"
+     export HTTPS_PROXY="http://172.18.0.1:7898"
+     export http_proxy="http://172.18.0.1:7898"
+     export https_proxy="http://172.18.0.1:7898"
+     export NO_PROXY="localhost,127.0.0.1,::1,172.18.0.0/16,172.19.0.0/16,.ts.net,perkradar,agentbox-headless-chrome,headless-chrome"
+     export no_proxy="$NO_PROXY"
+     ```
+   - **签到与通知脚本瞬态网络/DNS 重试**：为 [weilai_checkin.js](../../script/qinglong/common/weilai_checkin.js)、[daily_checkin_common.js](../../script/qinglong/common/daily_checkin_common.js)、[feishu_private_notify.js](../../script/qinglong/common/feishu_private_notify.js) 与 [sf_checkin.js](../../script/qinglong/sf-checkin/sf_checkin.js)（`resolveAppCookie` 与分享链接解析）补齐 `EAI_AGAIN`/`ETIMEDOUT`/`ECONNRESET`/`ECONNREFUSED` 等瞬态网络/DNS 错误的 2 次退避重试（顺丰业务错误、鉴权错误与非瞬态异常仍严格立即停止不重放），并新增 [common_retry.test.js](../../script/qinglong/common/common_retry.test.js) 与扩充 [sf_checkin.test.js](../../script/qinglong/sf-checkin/sf_checkin.test.js)。
+
+3. **P2：微软 Rewards 误报标红与 91 分钟空转修复**
+   - **修复 `diagnoseFailure()` 误匹配与 `partial` 误导**：旧实现中宽泛正则 `/HTTP/i` 会误匹配日志里任意 `https://` URL，且在 `partial` 场景下会把已自动重试恢复的非致命 `[WARN]` 超时误报为「网页或网络访问失败」。更新 [bing_rewards_notify.js](../../script/qinglong/bing-rewards/bing_rewards_notify.js) 与 [bing_rewards_notify.test.js](../../script/qinglong/bing-rewards/bing_rewards_notify.test.js)，收紧为真实 `HTTP [45]\d\d` / `net::ERR_*` / 明确网络错误码，且在 `partial` 场景仅基于真实致命原因（风控、密码错、429、401/403、登录失败等）诊断。
+   - **修复退出码策略**：当上游退出码为 `0`、`pointsGained > 0`、无登录/风控/限流/账号失败、核心流程已执行完成（仅少量边缘活动未确认致上游报 `status=partial`）时返回退出码 `0`，消除青龙面板误标红；对 `pointsGained <= 0`、App/桌面阶段跳过、触发 429/401/403/风控或账号失败等异常仍严格返回退出码 `1`。
+   - **消除 91 分钟空转并保持防风控慢速节奏**：将 `ACCOUNT_N_LANG_CODE` 默认回退对齐为 `en-US`（青龙未显式设置时生效，消除中英文混杂卡片），并在 [config.example.json](../../script/qinglong/bing-rewards/config.example.json) 及线上 `config.json` 中关闭 `experimental.edgeBrowsing`、`doPunchCards`、`doVisualSearch`、`doActivateSearchPerk` 与 `activities.searchOnBing`（保留 10 个核心 worker），**严格保留** `searchDelay: 6min–12min`、`readDelay: 6min–11min`、`searchResultVisitTime: 20sec` 与 `0–180min` 随机启动窗口。
+
+- **2026-11-29 实测验收结论**（全程未重启 `qinglong` 容器，当日 09:15 随机等待中的微软任务不受干扰）：
+  - **网络与代理**：两套 `/etc/mihomo*/config.yaml` 均零 `hysteria2` 节点与 `Auto-Hysteria2`、`interval=300`、`7897` 无 `AGENTBOX-US`；`7898`/`7897` 海外与国内分流及 `53`/`1054` UDP/TCP DNS 均通过；隔离临时 `7897` 实例故障注入实测 `AGENTBOX-BOOTSTRAP` 自动切至备用 VLESS 完成 HTTPS 与 DoH 解析；`sysctl` 已生效 `rmem_max`/`wmem_max = 212992`；实测覆盖双次 `tailscale netcheck`、15 路并发代理/直连突发及各业务任务期间，`ens3` `tx_errors` 与内核 `NETDEV WATCHDOG` 均为 **+0**（零新增），0 个失败 systemd 单元。
+  - **青龙与监控**：模拟 PM2 空代理环境变量调用 `task` 实测读到 `HTTP_PROXY=http://172.18.0.1:7898` 且 `perkradar` / `agentbox-headless-chrome` 命中 `NO_PROXY` 直连；`agentbox-ctyun-monitor.service` 运行返回 `healthy_quiet`（`retrying_streak: 0`）；`sf_checkin.js --dry-run` 与 `--check-session` 通过；手动补跑 `task weilai_checkin.js --now` 成功签到并送达飞书通知；`task bing_rewards/ql_run.sh --dry-run` 通过 upstream 校验（`10 个 worker`、`searchDelay=6min-12min`、`readDelay=6min-11min`、`visitTime=20sec`、`proxy=yes`），回放 2026-11-28 实跑日志输出 `部分完成`、`exitCode: 0` 且无误报网络失败。
 
 ## 4. 服务清单与运维恢复手册
 
@@ -154,7 +187,7 @@ curl -fsS http://127.0.0.1:9119/api/status
 ### 4.4 `agentbox-ctyun` 保活与 5 分钟飞书告警
 
 - 保留 `agentbox-ctyun`、`ctyun/data` 会话凭据及 5 个系统防休眠 mask（`sleep`/`suspend`/`hibernate`/`hybrid-sleep`/`suspend-then-hibernate`）。
-- 新增宿主机每 5 分钟运行的 [monitor.py](../../script/agentbox/ctyun/monitor.py)（由 [agentbox-ctyun-monitor.timer](../../script/agentbox/systemd/agentbox-ctyun-monitor.timer) 以 `OnUnitInactiveSec=5min` 调度），同时校验容器健康状态与 `health.json`（`State == "connected"` 且时间戳不超过 240 秒、无未来偏移），异常时经既有飞书应用发送私聊告警；去重键 `reason_key` 剥离随时间递增的秒数，确保过期/未来时间戳故障严格遵守 1 小时冷却、故障升级时立即告警、恢复后发送一次恢复通知，且正常告警完成后返回退出码 `0` 不污染 `systemctl --failed`（手动严格探测可传 `--fail-on-unhealthy`）。凭据仅存于 `0600` 的 `/srv/agentbox/secrets/ctyun-monitor.env`。
+- 新增宿主机每 5 分钟运行的 [monitor.py](../../script/agentbox/ctyun/monitor.py)（由 [agentbox-ctyun-monitor.timer](../../script/agentbox/systemd/agentbox-ctyun-monitor.timer) 以 `OnUnitInactiveSec=5min` 调度），同时校验容器健康状态与 `health.json`（`State == "connected"` 且时间戳不超过 240 秒、无未来偏移），异常时经既有飞书应用发送私聊告警；在状态文件中维护 `retrying_streak` 连续采样防抖（容器仍 `running:healthy` 且仅 `keepalive_state_retrying` 时首次不告警，连续 ≥2 次或容器变 `unhealthy`/非 `retrying` 致命异常立即告警）；飞书通知支持 2 次短暂退避重试（同 `uuid` 幂等）与异常捕获；去重键 `reason_key` 剥离随时间递增的秒数，确保严格遵守 1 小时冷却、故障升级时立即告警、恢复后发送一次恢复通知，且正常完成后返回退出码 `0` 不污染 `systemctl --failed`（手动严格探测可传 `--fail-on-unhealthy`）。凭据仅存于 `0600` 的 `/srv/agentbox/secrets/ctyun-monitor.env`。
 
 ### 4.5 私网 HTTPS 网关运维提示
 

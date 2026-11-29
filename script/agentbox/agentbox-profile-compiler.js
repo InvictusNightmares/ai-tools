@@ -328,8 +328,9 @@ function sanitizeHeadless(config, port) {
 }
 
 const HOSTNAME_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const DIRECT_US_NAME_RE = /^(?:US-)?(?:Vless|Hysteria2)$/i;
-const DIRECT_NODE_NAME_RE = /^(?:[A-Z]{2}-)?(?:Vless|Hysteria2)$/i;
+const DIRECT_US_NAME_RE = /^(?:US-)?Vless$/i;
+const DIRECT_NODE_NAME_RE = /^(?:[A-Z]{2}-)?Vless$/i;
+const HEALTHCHECK_MIN_INTERVAL = 300;
 const DOMESTIC_DOH = [
   'https://223.5.5.5/dns-query#DIRECT',
   'https://1.12.12.12/dns-query#DIRECT',
@@ -352,15 +353,42 @@ function validateHostname(hostname, label) {
   }
 }
 
+// Hysteria2 UDP is 100% blackholed/timed out on this cloud network and triggers
+// periodic single-queue virtio_net TX watchdog stalls during health-check bursts.
+function stripHysteria2Proxies(config) {
+  const rawProxies = Array.isArray(config.proxies) ? config.proxies : [];
+  const removedNames = new Set(['Auto-Hysteria2']);
+  let remaining = rawProxies.filter((p) => {
+    if (isObject(p) && typeof p.type === 'string' && p.type.toLowerCase() === 'hysteria2') {
+      if (typeof p.name === 'string') removedNames.add(p.name);
+      return false;
+    }
+    return true;
+  });
+  let changed = true;
+  while (changed) {
+    changed = false;
+    remaining = remaining.filter((p) => {
+      if (isObject(p) && typeof p['dialer-proxy'] === 'string' && removedNames.has(p['dialer-proxy'])) {
+        if (typeof p.name === 'string') removedNames.add(p.name);
+        changed = true;
+        return false;
+      }
+      return true;
+    });
+  }
+  config.proxies = remaining;
+  return removedNames;
+}
+
 function pinAndSelectProxies(allProxies, server, hostname, preferDirectUs = false) {
   const matched = allProxies.filter((p) => isObject(p) &&
     (p.server === server || (hostname !== undefined && p.server === hostname)) &&
-    typeof p.name === 'string' && ['vless', 'hysteria2'].includes(p.type));
+    typeof p.name === 'string' && typeof p.type === 'string' && p.type.toLowerCase() === 'vless');
   for (const proxy of matched) {
     if (hostname !== undefined && proxy.server === hostname) {
       // Bootstrap must dial the approved address before its proxy DNS is available.
-      if (proxy.type === 'vless' && proxy.tls && !proxy.servername) proxy.servername = hostname;
-      if (proxy.type === 'hysteria2' && !proxy.sni) proxy.sni = hostname;
+      if (proxy.tls && !proxy.servername) proxy.servername = hostname;
       proxy.server = server;
     }
   }
@@ -373,8 +401,7 @@ function pinAndSelectProxies(allProxies, server, hostname, preferDirectUs = fals
     const directFallback = selected.filter((p) => DIRECT_NODE_NAME_RE.test(p.name));
     if (directFallback.length > 0) selected = directFallback;
   }
-  const rank = (type) => (type === 'vless' ? 0 : 1);
-  return [...selected].sort((a, b) => rank(a.type) - rank(b.type));
+  return [...selected];
 }
 
 // Keep subscription routing intact; local settings control DNS, TUN, and rescue failover.
@@ -394,6 +421,7 @@ function applyUsPolicy(config, policy, port) {
     validateHostname(entry.hostname, 'fallback proxy server hostname');
   }
 
+  const removedProxyNames = stripHysteria2Proxies(config);
   const allProxies = Array.isArray(config.proxies) ? config.proxies : [];
   const usProxies = pinAndSelectProxies(allProxies, server, hostname, true);
   if (!usProxies.length) fail('The subscription has no eligible US proxy; refusing a direct fallback.');
@@ -410,7 +438,7 @@ function applyUsPolicy(config, policy, port) {
   const usGroup = 'AGENTBOX-US';
   const bootstrapGroup = 'AGENTBOX-BOOTSTRAP';
   const isBootstrap = port === 7897;
-  const reservedGroups = isBootstrap ? [usGroup, bootstrapGroup] : [usGroup];
+  const reservedGroups = isBootstrap ? [bootstrapGroup] : [usGroup];
   for (const name of reservedGroups) {
     if (allProxies.some((p) => p.name === name) ||
         (config['proxy-groups'] || []).some((g) => g.name === name)) {
@@ -418,18 +446,38 @@ function applyUsPolicy(config, policy, port) {
     }
   }
 
-  config['proxy-groups'] = Array.isArray(config['proxy-groups']) ? config['proxy-groups'] : [];
-  config['proxy-groups'].push({
-    name: usGroup,
-    type: 'fallback',
-    proxies: usProxies.map((p) => p.name),
-    url: 'https://www.gstatic.com/generate_204',
-    interval: 180,
-    lazy: false,
-    'expected-status': 204,
-  });
+  const removedTargets = new Set(removedProxyNames);
+  let groups = (Array.isArray(config['proxy-groups']) ? config['proxy-groups'] : [])
+    .filter((group) => !(isObject(group) && group.name === 'Auto-Hysteria2'))
+    .map((group) => (isObject(group) ? structuredClone(group) : group));
+  let groupChanged = true;
+  while (groupChanged) {
+    groupChanged = false;
+    groups = groups.filter((group) => {
+      if (!isObject(group)) return true;
+      if (Array.isArray(group.proxies)) {
+        const before = group.proxies.length;
+        group.proxies = group.proxies.filter((name) => typeof name !== 'string' || !removedTargets.has(name));
+        const hasDynamic = group['include-all-proxies'] === true ||
+          group['include-all'] === true ||
+          (Array.isArray(group.use) && group.use.length > 0);
+        if (before > 0 && group.proxies.length === 0 && !hasDynamic && group.name !== 'PROXY') {
+          if (typeof group.name === 'string') removedTargets.add(group.name);
+          groupChanged = true;
+          return false;
+        }
+      }
+      return true;
+    });
+  }
+  for (const group of groups) {
+    if (isObject(group) && typeof group.interval === 'number' && group.interval < HEALTHCHECK_MIN_INTERVAL) {
+      group.interval = HEALTHCHECK_MIN_INTERVAL;
+    }
+  }
+  config['proxy-groups'] = groups;
 
-  let dnsGroup = usGroup;
+  let dnsGroup;
   if (isBootstrap) {
     const chain = [];
     for (const proxy of [...usProxies, ...fallbackProxies]) {
@@ -440,7 +488,7 @@ function applyUsPolicy(config, policy, port) {
       type: 'fallback',
       proxies: chain,
       url: 'https://www.gstatic.com/generate_204',
-      interval: 120,
+      interval: HEALTHCHECK_MIN_INTERVAL,
       lazy: false,
       'expected-status': 204,
     });
@@ -452,6 +500,17 @@ function applyUsPolicy(config, policy, port) {
         : group
     ));
     dnsGroup = bootstrapGroup;
+  } else {
+    config['proxy-groups'].push({
+      name: usGroup,
+      type: 'fallback',
+      proxies: usProxies.map((p) => p.name),
+      url: 'https://www.gstatic.com/generate_204',
+      interval: HEALTHCHECK_MIN_INTERVAL,
+      lazy: false,
+      'expected-status': 204,
+    });
+    dnsGroup = usGroup;
   }
 
   const excludes = [
@@ -620,7 +679,7 @@ function selfTest() {
       JSON.stringify(prod.rules) !== JSON.stringify(fixture.rules) ||
       prod.dns.nameserver.some(s => !s.endsWith('#AGENTBOX-US'))) fail('US policy isolation self-test failed');
   const hostname = 'proxy.example.com';
-  const named = applyUsPolicy({
+  const namedFixture = {
     ...structuredClone(fixture),
     proxies: [
       { name: 'US-Hysteria2', type: 'hysteria2', server: hostname },
@@ -628,34 +687,50 @@ function selfTest() {
       { name: 'US-Vless', type: 'vless', server: hostname, tls: true, servername: 'tls.example.com' },
       { name: 'SG-Hysteria2', type: 'hysteria2', server: 'sg.example.com' },
       { name: 'SG-Vless', type: 'vless', server: 'sg.example.com', tls: true, servername: 'sg-tls.example.com' },
+      { name: 'SG-Vless-US-Hysteria2', type: 'vless', server: 'sg.example.com', tls: true, 'dialer-proxy': 'US-Hysteria2' },
       { name: 'Other', type: 'vless', server: 'other.example.com' },
     ],
-    'proxy-groups': [{ name: 'PROXY', type: 'select', proxies: ['Auto'] }],
-  }, {
+    'proxy-groups': [
+      { name: 'Auto-Vless', type: 'select', 'include-all-proxies': true, filter: '^(US-)?Vless$' },
+      { name: 'Auto-Hysteria2', type: 'select', 'include-all-proxies': true, filter: '^(US-)?Hysteria2$' },
+      { name: 'Auto', type: 'fallback', proxies: ['Auto-Vless', 'Auto-Hysteria2'], interval: 180, lazy: true },
+      { name: 'PROXY', type: 'select', proxies: ['Auto'] },
+    ],
+  };
+  const namedPolicy = {
     ...policy,
     'proxy-server-hostname': hostname,
     'fallback-servers': [{ server: '198.51.100.8', hostname: 'sg.example.com' }],
-  }, 7897);
-  const byName = Object.fromEntries(named.proxies.map((p) => [p.name, p]));
-  const usGrp = named['proxy-groups'].find((g) => g.name === 'AGENTBOX-US');
-  const bsGrp = named['proxy-groups'].find((g) => g.name === 'AGENTBOX-BOOTSTRAP');
-  const proxyGrp = named['proxy-groups'].find((g) => g.name === 'PROXY');
-  if (byName['US-Vless'].server !== policy['proxy-server'] || byName['US-Vless'].servername !== 'tls.example.com' ||
-      byName['US-Hysteria2'].server !== policy['proxy-server'] || byName['US-Hysteria2'].sni !== hostname ||
-      byName['SG-Vless'].server !== '198.51.100.8' || byName['SG-Hysteria2'].sni !== 'sg.example.com' ||
-      byName.Other.server !== 'other.example.com' ||
-      usGrp.proxies.join() !== 'US-Vless,US-Hysteria2' ||
-      bsGrp.proxies.join() !== 'US-Vless,US-Hysteria2,SG-Vless,SG-Hysteria2' ||
-      proxyGrp.proxies.join() !== 'AGENTBOX-BOOTSTRAP' ||
-      !named.dns.nameserver.every((s) => s.endsWith('#AGENTBOX-BOOTSTRAP')) ||
-      !named.tun['route-exclude-address'].includes('198.51.100.8/32') ||
-      named.dns['nameserver-policy']['+.stun.*.*'] !== undefined ||
-      named['log-level'] !== 'warning' || !named['tcp-concurrent']) {
+  };
+  const namedProd = applyUsPolicy(structuredClone(namedFixture), namedPolicy, 7898);
+  const namedBs = applyUsPolicy(structuredClone(namedFixture), namedPolicy, 7897);
+  const byNameBs = Object.fromEntries(namedBs.proxies.map((p) => [p.name, p]));
+  const usGrpProd = namedProd['proxy-groups'].find((g) => g.name === 'AGENTBOX-US');
+  const autoGrpProd = namedProd['proxy-groups'].find((g) => g.name === 'Auto');
+  const usGrpBs = namedBs['proxy-groups'].find((g) => g.name === 'AGENTBOX-US');
+  const bsGrp = namedBs['proxy-groups'].find((g) => g.name === 'AGENTBOX-BOOTSTRAP');
+  const proxyGrpBs = namedBs['proxy-groups'].find((g) => g.name === 'PROXY');
+  if (byNameBs['US-Vless'].server !== policy['proxy-server'] || byNameBs['US-Vless'].servername !== 'tls.example.com' ||
+      byNameBs['US-Hysteria2'] !== undefined || byNameBs['SG-Hysteria2'] !== undefined ||
+      byNameBs['SG-Vless-US-Hysteria2'] !== undefined ||
+      byNameBs['SG-Vless'].server !== '198.51.100.8' ||
+      byNameBs.Other.server !== 'other.example.com' ||
+      namedProd['proxy-groups'].some((g) => g.name === 'Auto-Hysteria2') ||
+      namedBs['proxy-groups'].some((g) => g.name === 'Auto-Hysteria2') ||
+      autoGrpProd.proxies.join() !== 'Auto-Vless' || autoGrpProd.interval !== 300 ||
+      usGrpProd.proxies.join() !== 'US-Vless' || usGrpProd.interval !== 300 ||
+      usGrpBs !== undefined ||
+      bsGrp.proxies.join() !== 'US-Vless,SG-Vless' || bsGrp.interval !== 300 ||
+      proxyGrpBs.proxies.join() !== 'AGENTBOX-BOOTSTRAP' ||
+      !namedBs.dns.nameserver.every((s) => s.endsWith('#AGENTBOX-BOOTSTRAP')) ||
+      !namedBs.tun['route-exclude-address'].includes('198.51.100.8/32') ||
+      namedBs.dns['nameserver-policy']['+.stun.*.*'] !== undefined ||
+      namedBs['log-level'] !== 'warning' || !namedBs['tcp-concurrent']) {
     fail('US policy bootstrap failover and DNS self-test failed');
   }
   let refused = false;
-  try { applyUsPolicy({...fixture, proxies: []}, policy, 7898); } catch { refused = true; }
-  if (!refused) fail('Missing US node must fail closed');
+  try { applyUsPolicy({...fixture, proxies: [{ name: 'US-Hysteria2', type: 'hysteria2', server: '203.0.113.7' }]}, policy, 7898); } catch { refused = true; }
+  if (!refused) fail('Hysteria2-only US node must fail closed');
   process.stdout.write('agentbox profile compiler self-test passed\n');
 }
 

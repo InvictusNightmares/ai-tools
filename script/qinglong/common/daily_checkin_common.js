@@ -1,7 +1,7 @@
 'use strict';
 const { randomInt } = require('node:crypto');
 const { setTimeout: sleep } = require('node:timers/promises');
-const { sendFeishuDirect, CONFIG_KEYS } = require('./feishu_private_notify');
+const { sendFeishuDirect, CONFIG_KEYS, isTransientNetworkError } = require('./feishu_private_notify');
 
 function sanitize(text, credentials = []) {
   const privateValues = [...credentials, ...CONFIG_KEYS.map(key => process.env[key])].filter(Boolean);
@@ -9,11 +9,33 @@ function sanitize(text, credentials = []) {
   return String(text).replace(/\b(1\d{2})\d{4}(\d{4})\b/g, '$1****$2');
 }
 
-async function postJson(url, headers, data, fetchImpl = fetch) {
+async function postJson(url, headers, data, fetchImpl = fetch, options = {}) {
+  const sleepImpl = options.sleepImpl || sleep;
+  const maxRetries = Number.isInteger(options.retries) && options.retries >= 0 ? options.retries : 2;
+  const rawDelay = options.retryDelayMs ?? process.env.CHECKIN_RETRY_MS;
+  const parsedDelay = rawDelay === undefined || rawDelay === null || String(rawDelay).trim() === '' ? NaN : Number(rawDelay);
+  const retryDelayMs = Number.isFinite(parsedDelay) && parsedDelay >= 0 ? parsedDelay : 2000;
+
   let response;
-  try {
-    response = await fetchImpl(url, { method: 'POST', headers: { 'Content-Type': 'application/json;charset=UTF-8', ...headers }, body: JSON.stringify(data), redirect: 'error', signal: AbortSignal.timeout(20000) });
-  } catch { throw new Error('请求超时或连接失败'); }
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      response = await fetchImpl(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json;charset=UTF-8', ...headers },
+        body: JSON.stringify(data),
+        redirect: 'error',
+        signal: AbortSignal.timeout(20000),
+      });
+      break;
+    } catch (error) {
+      if (attempt < maxRetries && isTransientNetworkError(error)) {
+        const waitMs = retryDelayMs * (attempt + 1);
+        if (waitMs > 0) await sleepImpl(waitMs);
+        continue;
+      }
+      throw new Error('请求超时或连接失败');
+    }
+  }
   if (!response.ok) throw new Error(`接口返回 HTTP ${response.status}`);
   try { return await response.json(); }
   catch { throw new Error('接口未返回有效 JSON，可能需要重新登录'); }
@@ -61,4 +83,4 @@ async function runDaily({ title, envName, parse, checkin }, argv = process.argv.
   process.exitCode = failed ? 1 : 0;
 }
 
-module.exports = { sanitize, postJson, runDaily };
+module.exports = { sanitize, postJson, runDaily, isTransientNetworkError };
