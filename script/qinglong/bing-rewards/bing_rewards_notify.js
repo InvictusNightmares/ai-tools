@@ -390,7 +390,7 @@ function childEnvironment(env = process.env, options = {}) {
     }
   }
 
-  result.TZ = 'Asia/Shanghai';
+  result.TZ = env.BING_REWARDS_TZ?.trim() || 'America/Los_Angeles';
   result.NO_COLOR = '1';
   result.FORCE_HEADLESS = '1';
   result.NODE_USE_ENV_PROXY = '1';

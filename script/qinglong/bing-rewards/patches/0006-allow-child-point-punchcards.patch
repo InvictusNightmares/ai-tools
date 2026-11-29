@@ -1,0 +1,42 @@
+diff --git a/src/rewards/browser/actions/BrowserPunchCards.ts b/src/rewards/browser/actions/BrowserPunchCards.ts
+--- a/src/rewards/browser/actions/BrowserPunchCards.ts
++++ b/src/rewards/browser/actions/BrowserPunchCards.ts
+@@ -35,12 +35,36 @@ export class BrowserPunchCards extends BaseActivity {
+             await this.navigator.openEarn(sourcePage)
+             const observedParents = await readPunchCardParents(sourcePage)
+             for (const parent of observedParents) observePunchCard(this.bot, parent)
+-            const parents = observedParents.filter(
++            const candidateParents = observedParents.filter(
+                 parent =>
+                     !parent.complete &&
+                     !isSkippedOffer(parent.offerId, parent.destination) &&
+-                    (!this.bot.config.skipNonPointTasks || parent.pointProgressMax > 0)
++                    !(this.bot.isMobile && /rewardsapp/i.test(parent.offerId))
+             )
++            const childPointOfferIds = new Set<string>()
++            if (this.bot.config.skipNonPointTasks && candidateParents.some(parent => parent.pointProgressMax <= 0)) {
++                try {
++                    const dashboard = await this.bot.rewards.getDashboardData()
++                    for (const card of dashboard.dashboard.punchCards) {
++                        const hasPoints =
++                            card.parentPromotion.pointProgressMax > 0 ||
++                            card.childPromotions.some(child => !child.complete && child.pointProgressMax > 0)
++                        if (!hasPoints) continue
++                        if (card.parentPromotion.offerId)
++                            childPointOfferIds.add(card.parentPromotion.offerId.trim().toLowerCase())
++                        if (card.parentPromotion.name)
++                            childPointOfferIds.add(card.parentPromotion.name.trim().toLowerCase())
++                    }
++                } catch {
++                    // Fall back to rendered parent point badges when dashboard metadata is unavailable.
++                }
++            }
++            const parents = candidateParents.filter(
++                parent =>
++                    !this.bot.config.skipNonPointTasks ||
++                    parent.pointProgressMax > 0 ||
++                    childPointOfferIds.has(parent.offerId.trim().toLowerCase())
++            )
+             if (!parents.length) {
+                 this.bot.logger.debug(this.bot.isMobile, 'PUNCHCARD-BROWSER', 'No eligible incomplete punchcards')
+                 return

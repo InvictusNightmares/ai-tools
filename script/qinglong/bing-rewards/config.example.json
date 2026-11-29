@@ -20,12 +20,12 @@
     "doDailySet": true,
     "doClaimBonusPoints": true,
     "doMorePromotions": true,
-    "doPunchCards": false,
+    "doPunchCards": true,
     "doAppPromotions": true,
     "doOtherPromotions": true,
     "doDesktopSearch": true,
-    "doMobileSearch": true,
-    "doBonusSearches": true,
+    "doMobileSearch": false,
+    "doBonusSearches": false,
     "doDailyCheckIn": true,
     "doReadToEarn": true,
     "doActivateSearchPerk": false,
@@ -38,8 +38,8 @@
   "searchOnBingLocalQueries": false,
   "globalTimeout": "50sec",
   "searchSettings": {
-    "scrollRandomResults": false,
-    "clickRandomResults": false,
+    "scrollRandomResults": true,
+    "clickRandomResults": true,
     "runOnZeroPoints": false,
     "maxBonusSearches": 10,
     "maxSearchOnBingAttempts": 3,
@@ -47,7 +47,10 @@
     "clusterSearch": false,
     "useAccountLocale": true,
     "queryEngines": [
-      "local"
+      "google",
+      "local",
+      "wikipedia",
+      "rss.googleNews"
     ],
     "searchResultVisitTime": "20sec",
     "searchDelay": {

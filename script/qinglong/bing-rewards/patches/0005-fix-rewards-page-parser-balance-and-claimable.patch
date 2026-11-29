@@ -1,0 +1,73 @@
+diff --git a/src/rewards/shared/parsers/NormalizeRewards.ts b/src/rewards/shared/parsers/NormalizeRewards.ts
+--- a/src/rewards/shared/parsers/NormalizeRewards.ts
++++ b/src/rewards/shared/parsers/NormalizeRewards.ts
+@@ -49,7 +49,7 @@ export function normalizeAccountInfo(value: unknown): AccountInfo {
+             pointValue(data.pointsRemaining) ??
+             (pointsProgress !== null && progressMax !== null ? Math.max(0, progressMax - pointsProgress) : null),
+         lifetimeEarn: pointValue(data.lifetimeEarn) ?? pointValue(data.lifetimePoints),
+-        availablePoints: pointValue(data.availablePoints)
++        availablePoints: pointValue(data.availablePoints) ?? pointValue(data.balance)
+     }
+ }
+ 
+diff --git a/src/rewards/shared/parsers/RewardsPageParser.ts b/src/rewards/shared/parsers/RewardsPageParser.ts
+--- a/src/rewards/shared/parsers/RewardsPageParser.ts
++++ b/src/rewards/shared/parsers/RewardsPageParser.ts
+@@ -179,14 +179,34 @@ export class RewardsPageParser {
+         const matches = [...normalized.matchAll(/"availablePoints"\s*:\s*(?:"(\d+)"|(\d+))(?=\s*[,}])/g)]
+         const match = matches.at(-1)
+         const value = Number(match?.[1] ?? match?.[2])
++        if (Number.isSafeInteger(value) && value >= 0) return value
+ 
+-        return Number.isSafeInteger(value) && value >= 0 ? value : null
++        const combined = payload.includes('self.__next_f.push') ? this.flight.concatFlightChunks(payload) : normalized
++        const balances = this.flight
++            .extractObjects(combined, '"balance"')
++            .filter(
++                obj =>
++                    'pointClaim' in obj ||
++                    'lifetimeEarn' in obj ||
++                    'lifetimePoints' in obj ||
++                    'level' in obj ||
++                    'levelInfo' in obj ||
++                    'isRewardsUser' in obj ||
++                    'pointsProgress' in obj
++            )
++            .flatMap(obj => {
++                const balance = pointValue(obj.balance)
++                return balance !== null && Number.isSafeInteger(balance) ? [balance] : []
++            })
++        return balances.at(-1) ?? null
+     }
+ 
+     claimablePointsFromPayload(payload: string): number | null {
+         const combined = payload.includes('self.__next_f.push') ? this.flight.concatFlightChunks(payload) : payload
+         const amounts = this.flight.extractObjects(combined, '"pointClaim"').flatMap(carrier => {
++            if (!Object.prototype.hasOwnProperty.call(carrier, 'pointClaim')) return []
+             const claim = carrier.pointClaim as Record<string, unknown> | null
++            if (claim === null) return [0]
+             const points = pointValue(claim?.points)
+             return points !== null && Number.isSafeInteger(points) ? [points] : []
+         })
+@@ -399,6 +419,21 @@ export class RewardsPageParser {
+ 
+             for (const header of this.flight.extractObjects(combined, '"availablePoints"'))
+                 account.availablePoints = pointValue(header.availablePoints) ?? account.availablePoints
++            if (account.availablePoints === null) {
++                for (const header of this.flight.extractObjects(combined, '"balance"')) {
++                    if (
++                        'pointClaim' in header ||
++                        'lifetimeEarn' in header ||
++                        'lifetimePoints' in header ||
++                        'level' in header ||
++                        'levelInfo' in header ||
++                        'isRewardsUser' in header ||
++                        'pointsProgress' in header
++                    ) {
++                        account.availablePoints = pointValue(header.balance) ?? account.availablePoints
++                    }
++                }
++            }
+ 
+             this.bot.logger.debug(
+                 this.bot.isMobile,

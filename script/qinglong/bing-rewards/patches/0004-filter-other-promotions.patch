@@ -1,0 +1,100 @@
+diff --git a/src/rewards/app/actions/OtherPromotions.ts b/src/rewards/app/actions/OtherPromotions.ts
+--- a/src/rewards/app/actions/OtherPromotions.ts
++++ b/src/rewards/app/actions/OtherPromotions.ts
+@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto'
+ import { BaseActivity } from '../../shared/activities/BaseActivity'
+ import { activityResult, activityFailure, type ActivityResult } from '../../shared/ActivityResult'
+ import { pointDelta, pointValue } from '../../shared/PointAccounting'
++import { isSkippedOffer } from '../../shared/PromotionEligibility'
+ import { runTaskWithDelay } from '../../shared/TaskPacing'
+ import { URLs } from '../../../constants/urls'
+ 
+@@ -22,10 +23,18 @@ interface SaiosAttributes {
+     complete?: string
+     max?: number | string
+     State?: string
++    state?: string
+     type?: string
+     hidden?: string
+     daily_set_date?: string
+     offerid: string
++    destination?: string
++    isExploreOnBingTask?: string
++    exclusiveLockedFeatureStatus?: string
++    exclusive_locked_feature_status?: string
++    is_unlocked?: string
++    promotional?: string
++    isPromotional?: string
+ }
+ 
+ interface SaiosPromotion {
+@@ -36,15 +45,35 @@ interface SaiosResponse {
+     response?: { promotions?: SaiosPromotion[]; balance?: number }
+ }
+ 
+-function isFutureDailySetDate(value: string | undefined, today: number): boolean {
++function parseMonthDayYear(value: string | undefined): number | null {
+     const match = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(value?.trim() ?? '')
+-    if (!match) return false
++    if (!match) return null
+     const month = Number(match[1])
+     const day = Number(match[2])
+     const year = Number(match[3])
+-    const date = new Date(year, month - 1, day)
+-    if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return false
+-    return date.getTime() > today
++    const date = new Date(Date.UTC(year, month - 1, day))
++    if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null
++    return date.getTime()
++}
++
++function isFutureDailySetDate(value: string | undefined, today: number): boolean {
++    const date = parseMonthDayYear(value)
++    return date !== null && date > today
++}
++
++function isSearchOnBingSaios(attributes: SaiosAttributes): boolean {
++    if (/explore[\s_-]*on[\s_-]*bing/i.test(attributes.offerid ?? '')) return true
++    if (String(attributes.isExploreOnBingTask ?? '').trim().toLowerCase() === 'true') return true
++    if (!attributes.destination) return false
++    try {
++        return (
++            new URL(attributes.destination, 'https://rewards.bing.com').searchParams
++                .get('rwAutoFlyout')
++                ?.toLowerCase() === 'exb'
++        )
++    } catch {
++        return false
++    }
+ }
+ 
+ export class OtherPromotions extends BaseActivity {
+@@ -71,14 +100,26 @@ export class OtherPromotions extends BaseActivity {
+             return activityFailure(error)
+         }
+ 
+-        const today = new Date().setHours(0, 0, 0, 0)
++        const now = new Date()
++        const today =
++            (this.bot.userData.timezone
++                ? parseMonthDayYear(this.bot.utils.formatDate(now.getTime(), this.bot.userData.timezone))
++                : null) ?? Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
+         const pending = promotions.filter(promotion => {
+             const attributes = promotion.attributes
++            if (isSkippedOffer(attributes.offerid, attributes.destination)) return false
+             if (attributes.complete?.trim().toLowerCase() === 'true') return false
+             if ((pointValue(attributes.max) ?? 0) <= 0) return false
+-            if (attributes.State?.trim().toLowerCase() === 'locked') return false
++            const state = (attributes.State ?? attributes.state)?.trim().toLowerCase()
++            if (state === 'locked') return false
++            const lockedStatus = (attributes.exclusiveLockedFeatureStatus ?? attributes.exclusive_locked_feature_status)
++                ?.trim()
++                .toLowerCase()
++            if (lockedStatus === 'locked' || attributes.is_unlocked?.trim().toLowerCase() === 'false') return false
+             if (attributes.hidden?.trim().toLowerCase() === 'true') return false
++            if ((attributes.promotional ?? attributes.isPromotional)?.trim().toLowerCase() === 'true') return false
+             if (attributes.type?.trim().toLowerCase() !== 'urlreward') return false
++            if (isSearchOnBingSaios(attributes)) return false
+             return !isFutureDailySetDate(attributes.daily_set_date, today)
+         })
+ 

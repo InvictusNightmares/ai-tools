@@ -241,7 +241,10 @@ test('childEnvironment isolates unrelated secrets and derives account proxy from
   assert.equal(child.ACCOUNT_2_PROXY_PORT, '1080');
   assert.equal(child.FORCE_HEADLESS, '1');
   assert.equal(child.NODE_USE_ENV_PROXY, '1');
-  assert.equal(child.TZ, 'Asia/Shanghai');
+  assert.equal(child.TZ, 'America/Los_Angeles');
+
+  const withCustomTz = childEnvironment({ ...env, BING_REWARDS_TZ: 'America/New_York' });
+  assert.equal(withCustomTz.TZ, 'America/New_York');
 
   assert.equal(parseProxyUrl('not a url'), null);
   assert.equal(parseProxyUrl('ftp://127.0.0.1:21'), null);
@@ -502,6 +505,9 @@ test('config.example.json preserves anti-restriction pacing and disables known-s
   assert.equal(cfg.globalTimeout, '50sec');
   assert.equal(cfg.searchSettings.parallelSearching, false);
   assert.equal(cfg.searchSettings.clusterSearch, false);
+  assert.equal(cfg.searchSettings.scrollRandomResults, true);
+  assert.equal(cfg.searchSettings.clickRandomResults, true);
+  assert.deepEqual(cfg.searchSettings.queryEngines, ['google', 'local', 'wikipedia', 'rss.googleNews']);
   assert.equal(cfg.searchSettings.maxBonusSearches, 10);
   assert.equal(cfg.searchSettings.searchResultVisitTime, '20sec');
   assert.deepEqual(cfg.searchSettings.searchDelay, { min: '6min', max: '12min' });
@@ -509,7 +515,12 @@ test('config.example.json preserves anti-restriction pacing and disables known-s
   assert.equal(cfg.experimental.edgeBrowsing, false);
   assert.equal(cfg.activities.urlReward, true);
   assert.equal(cfg.activities.searchOnBing, false);
-  const disabledWorkers = new Set(['doPunchCards', 'doActivateSearchPerk', 'doVisualSearch']);
+  const disabledWorkers = new Set([
+    'doMobileSearch',
+    'doBonusSearches',
+    'doActivateSearchPerk',
+    'doVisualSearch',
+  ]);
   for (const [worker, enabled] of Object.entries(cfg.workers)) {
     const expected = !disabledWorkers.has(worker);
     assert.equal(enabled, expected, `expected worker ${worker} to be ${expected}`);
