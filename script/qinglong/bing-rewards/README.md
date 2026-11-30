@@ -36,7 +36,7 @@
 
 ## 防风控与关键配置说明
 
-- **随机启动窗口**：青龙定时为 `0 17 * * *`（北京时间 17:00 触发，对齐美西 `00:00 PST` / 北京时间 `16:00 CST` 日重置），`bing_rewards_notify.js` 默认随机等待 `0–180` 分钟（覆盖 `17:00–20:00`），仅在显式传入 `--now`、`--login-setup` 或 `--dry-run` 时跳过随机等待。
+- **随机启动窗口**：青龙定时为 `0 7 * * *`（北京时间 07:00 触发，对应美西下午 `15:00 PST` / `16:00 PDT` 真人活跃时段并在跨日重置前收工），`bing_rewards_notify.js` 默认随机等待 `0–180` 分钟（覆盖 `07:00–10:00`），仅在显式传入 `--now`、`--login-setup` 或 `--dry-run` 时跳过随机等待。
 - **最低风控慢速节奏（严禁为图快缩短）**：`config.example.json` 保持 `rewardsMode: "browser"`、`clusters: 1`、`parallelSearching: false`、`clusterSearch: false`、`searchDelay: 6min–12min`、`readDelay: 6min–11min`、`searchResultVisitTime: 20sec`、`globalTimeout: "50sec"`、`continueOnBotWarning: false`、`ensureStreakProtection: true`、`autoClaimPunchcardRewards: true`；启用 `scrollRandomResults: true`、`clickRandomResults: true` 与多源自然词库（`["google", "local", "wikipedia", "rss.googleNews"]`）使每次搜索真实滚动并随机点击结果停留 20 秒；关闭美区新 3 级无独立额度的 `doMobileSearch`、额外加量搜索 `doBonusSearches` 以及已知空转/未投放的 `experimental.edgeBrowsing`、`doVisualSearch`、`doActivateSearchPerk`、`activities.searchOnBing`，保留 9 个核心 worker（含 `doPunchCards` 搭配补丁 `0006`）与 `activities.urlReward: true`。
 - **语言与时区对齐 + 精准结果判定**：
   - 若青龙环境变量未单独配置 `ACCOUNT_N_LANG_CODE`，`bing_rewards_notify.js` 默认回退为 `en-US`（与美区出口对齐，避免中英文混合卡片及 `zh-US` 隐藏活动）；子进程默认设置 `TZ=America/Los_Angeles`（可通过 `BING_REWARDS_TZ` 覆盖），使浏览器 `Intl.DateTimeFormat` 时区、`getTimezoneOffset` 及日切判定与美西出口 IP 保持一致（飞书推送时间仍显式按北京时间展示）。
@@ -100,9 +100,9 @@ docker exec -w /ql/data/scripts/bing_rewards qinglong bash -lc '
 
 定时任务配置：
 
-- 名称：`微软 Rewards（17:00–20:00 随机启动）`
+- 名称：`微软 Rewards（07:00–10:00 随机启动）`
 - 命令：`task bing_rewards/ql_run.sh`
-- 定时：`0 17 * * *`
+- 定时：`0 7 * * *`
 
 ### 4. 首次交互登录与日常验证
 
