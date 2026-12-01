@@ -1,16 +1,14 @@
-# 中国移动江苏 act2510 签到
+# 中国移动自动签到（全国「签到有礼」+ 江苏 act2510）
 
-## 当前方案：`cmcc_auto.py`（会话自动续期 + 风控硬熔断）
+## 当前方案：`cmcc_auto.py`（会话自动续期 + 双活动复用 + 风控硬熔断）
 
-`cmcc_auto.py` 不再依赖手工抓取的江苏活动 Cookie，也不再调用原生 `leadeon.getYDRZToken()`。每次运行自动重建活动会话：
+`cmcc_auto.py` 不再依赖手工抓取的江苏活动 Cookie，也不再调用原生 `leadeon.getYDRZToken()`。每次运行只发 **1 次** `autoLogin` 自动重建会话，同时完成全国「签到有礼」与江苏 `act2510` 两个签到活动：
 
 ```text
 autoLogin（client.app.coc）       冷启动现签 App 会话（不带伪造 Cookie，x-sign 第 4 段用 "null"）
-→ appTokenLogin（qwhdsso）        换 QWHD 会话
-→ getYDRZToken(sourceId=039014)  换江苏 jtToken
-→ jtWx10086AuthLogin             换江苏活动 Cookie
-→ initIndexPage                  查登录 / 今日签到 / 本月签到
-→ doSign（仅未签到时）            完成签到
+→ appTokenLogin（qwhdsso）        换 QWHD 会话（QWHD_SESSION_TOKEN）
+  ├─ mark31/markstatus → domark → taskAward   全国「签到有礼」签到 + 累计领奖（--no-qwhd / --no-claim 可按需关闭）
+  └─ getYDRZToken(sourceId=039014) → jtWx10086AuthLogin → initIndexPage → doSign  江苏 act2510 签到
 ```
 
 同时兼容：
@@ -47,6 +45,8 @@ autoLogin（client.app.coc）       冷启动现签 App 会话（不带伪造 Co
   - 更换新的 `cmcc_profile.json` 后，脚本检测到 profile SHA-256 哈希变更会自动解除历史熔断；
   - 人工确认账号恢复正常后，也可执行 `python3 cmcc_auto.py --clear-lockout` 手动解除（纯本地操作，不发任何网络请求）。
 - **跨进程冷却保护**：通过文件锁在发起 `autoLogin` 前记录调用时间，默认最小间隔 `300` 秒（可通过 `CMCC_MIN_INTERVAL` 或 `--min-interval` 调整），防止定时任务与手工调试意外连发触发 `233031`。
+- **月初网关与 CRM 瞬态退避**：`autoLogin` 仅在无响应连接异常或网关 `HTTP 502/503/504` 时退避 `5~8` 秒重试 **1 次**（`HTTP 403/429` 与任何可解密业务码均绝不重试）；江苏 `getYDRZToken → jtWx10086AuthLogin` 在命中 CRM 瞬时故障（如 `DEL710091`/`cc_cgetuserinfo`）或网络异常时用既有 `QWHD` 会话换新 `jtToken` 退避 `3~5` 秒重试 **1 次**（不重发 `autoLogin`）。
+- **双活动解耦隔离**：拿到 `QWHD_SESSION_TOKEN` 后，全国「签到有礼」与江苏 `act2510` 各自独立容错执行，任一活动临时异常均不会阻塞另一活动完成。
 - **非整点随机启动延迟**：常规运行默认随机等待 `30`~`900` 秒（`CMCC_DELAY_MIN` / `CMCC_DELAY_MAX`）避开整点并发；传入 `--now`、`--check` 或 `--dry-run` 时自动跳过。
 
 ### 运行
@@ -73,11 +73,11 @@ python3 cmcc_auto.py --clear-lockout
 - `1`：配置错误、状态文件损坏或运行时异常
 - `2`：命中风控硬熔断或跨进程冷却保护（零网络请求退出）
 
-青龙任务（建议使用非整点分钟，再叠加脚本内 30~900 秒随机延迟）：
+青龙任务（避开每月 1 号 09:00–11:30 出账限流与省公司 CRM 高峰，放到下午非整点并叠加脚本内 30~900 秒随机延迟）：
 
 ```text
 命令：task cmcc-checkin/cmcc_auto.py
-定时：13 9 * * *
+定时：23 14 * * *
 ```
 
 脚本只输出登录状态、今日是否签到、连续与本月签到天数，不打印 Cookie、token、`xk`、`cellNum` 或完整手机号。

@@ -285,6 +285,68 @@ class SigningTests(unittest.TestCase):
         self.assertEqual(ctx403.exception.http_status, 403)
         self.assertFalse(ctx403.exception.is_risk_lockout)
 
+    def test_mint_session_retries_once_on_502_or_connection_error_but_never_on_4xx_or_retcode(self):
+        profile = make_profile()
+
+        # 502 -> 000000 应仅重试 1 次并成功
+        sleeps = []
+        calls_502 = [0]
+
+        class Flaky502Session:
+            def post(self, url, data, headers, timeout):
+                calls_502[0] += 1
+                if calls_502[0] == 1:
+                    return SimpleNamespace(status_code=502, content=b"Bad Gateway", headers={})
+                return SimpleNamespace(
+                    status_code=200,
+                    content=encrypt_resp({"retCode": "000000", "retDesc": "SUCCESS"}),
+                    headers={"Set-Cookie": "JSESSIONID=RECOVERED_502"},
+                )
+
+        cookie = m.mint_session(profile, session=Flaky502Session(), sleep_fn=sleeps.append)
+        self.assertEqual(cookie, "JSESSIONID=RECOVERED_502")
+        self.assertEqual(calls_502[0], 2)
+        self.assertEqual(len(sleeps), 1)
+
+        # ConnectionError -> 000000 应仅重试 1 次并成功
+        sleeps_conn = []
+        calls_conn = [0]
+
+        class FlakyConnSession:
+            def post(self, url, data, headers, timeout):
+                calls_conn[0] += 1
+                if calls_conn[0] == 1:
+                    raise m.requests.ConnectionError("RemoteDisconnected")
+                return SimpleNamespace(
+                    status_code=200,
+                    content=encrypt_resp({"retCode": "000000", "retDesc": "SUCCESS"}),
+                    headers={"Set-Cookie": "JSESSIONID=RECOVERED_CONN"},
+                )
+
+        cookie2 = m.mint_session(profile, session=FlakyConnSession(), sleep_fn=sleeps_conn.append)
+        self.assertEqual(cookie2, "JSESSIONID=RECOVERED_CONN")
+        self.assertEqual(calls_conn[0], 2)
+        self.assertEqual(len(sleeps_conn), 1)
+
+        # 429 / 403 / 任意业务码（含 214100 / 233031）绝不重试
+        for label, resp in (
+            ("429", SimpleNamespace(status_code=429, content=b"Too Many Requests", headers={})),
+            ("403", SimpleNamespace(status_code=403, content=b"Forbidden", headers={})),
+            ("214100", SimpleNamespace(status_code=200, content=encrypt_resp({"retCode": "214100", "retDesc": "risk"}), headers={})),
+            ("233031", SimpleNamespace(status_code=200, content=encrypt_resp({"retCode": "233031", "retDesc": "freq"}), headers={})),
+        ):
+            with self.subTest(case=label):
+                count = [0]
+
+                class NoRetrySession:
+                    def post(self, url, data, headers, timeout):
+                        count[0] += 1
+                        return resp
+
+                with self.assertRaises(m.AutoLoginError):
+                    m.mint_session(profile, session=NoRetrySession(), sleep_fn=lambda _s: self.fail("must not sleep"))
+                self.assertEqual(count[0], 1)
+
 
 class AppCompatibilityTests(unittest.TestCase):
     def test_supports_both_national_v1258_and_jiangsu_v1205_profiles(self):
@@ -968,6 +1030,385 @@ class GuardrailAndCLITests(unittest.TestCase):
                     proc.stderr.close()
         self.assertEqual(outputs.count("WIN"), 1, f"expected exactly 1 winner, got {outputs}")
         self.assertEqual(outputs.count("BLOCK:cooldown"), 3, f"expected 3 blocked, got {outputs}")
+
+
+class QwhdMarkTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="cmcc-qwhd-test-")
+        self.addCleanup(self.tmp.cleanup)
+        self.profile_path = Path(self.tmp.name) / "cmcc_profile.json"
+        self.state_path = Path(self.tmp.name) / "cmcc_profile.state.json"
+        self.profile_path.write_text(
+            json.dumps(make_profile(package_name="cn.10086.app", cv="12.5.8"), ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+    def run_cli(self, argv):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = m.main(argv)
+        return rc, buf.getvalue()
+
+    def test_run_qwhd_mark_signs_in_and_claims_task_awards(self):
+        calls = []
+        status_calls = [0]
+
+        class FakeQwhdSession:
+            def post(self, url, json=None, headers=None, timeout=30):
+                calls.append((url, json, headers))
+                if url.endswith("/markstatus"):
+                    status_calls[0] += 1
+                    if status_calls[0] == 1:
+                        return SimpleNamespace(
+                            status_code=200,
+                            json=lambda: {
+                                "code": "SUCCESS",
+                                "data": {
+                                    "userinfo": {"accumulateTimes": 2},
+                                    "markstatus": [{"date": "20261201", "status": "0"}],
+                                    "taskAwardChance": [],
+                                },
+                            },
+                        )
+                    return SimpleNamespace(
+                        status_code=200,
+                        json=lambda: {
+                            "code": "SUCCESS",
+                            "data": {
+                                "userinfo": {"accumulateTimes": 3},
+                                "markstatus": [{"date": "20261201", "status": "1"}],
+                                "accumulateTaskInfo": [{"id": "301", "prize": {"name": "累计3天流量券"}}],
+                                "taskAwardChance": [
+                                    {"id": "301", "taskType": "accumulate", "num": 3},
+                                    {"id": "302", "taskType": "accumulate", "num": 7},
+                                    {"id": "../evil", "taskType": "accumulate", "num": 9},
+                                ],
+                            },
+                        },
+                    )
+                if url.endswith("/domark"):
+                    return SimpleNamespace(
+                        status_code=200,
+                        json=lambda: {
+                            "code": "SUCCESS",
+                            "data": {
+                                "markPrize": {
+                                    "name": "通用流量",
+                                    "prizeValue": 100,
+                                    "prizeCategory": "FLOW",
+                                }
+                            },
+                        },
+                    )
+                if url.endswith("/taskAward/301"):
+                    return SimpleNamespace(
+                        status_code=200,
+                        json=lambda: {
+                            "code": "SUCCESS",
+                            "data": {"prizeName": "1GB流量券", "prizeValue": 1024, "prizeCategory": "FLOW"},
+                        },
+                    )
+                if url.endswith("/taskAward/302"):
+                    return SimpleNamespace(
+                        status_code=200,
+                        json=lambda: {"code": "FAIL", "status": "OUT_OF_STOCK", "msg": "奖品已领完"},
+                    )
+                raise AssertionError(f"unexpected url: {url}")
+
+        sleeps = []
+        res = m.run_qwhd_mark(
+            FakeQwhdSession(),
+            m.DEFAULT_ACT_URL,
+            check_only=False,
+            claim=True,
+            today="20261201",
+            sleep_fn=sleeps.append,
+        )
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["already"])
+        self.assertEqual(res["accumulate_days"], 3)
+        self.assertEqual(res["prize"], "通用流量 100MB")
+        self.assertEqual(len(res["awards"]), 2)
+        self.assertIn("领到 1GB流量券（1024MB）", res["awards"][0])
+        self.assertIn("OUT_OF_STOCK", res["awards"][1])
+        self.assertEqual(len(sleeps), 1)
+        posted_urls = [u for u, _, _ in calls]
+        self.assertNotIn(f"{m.QWHD_MARK_API}/taskAward/../evil", posted_urls)
+        self.assertEqual(calls[1][1], {"date": "20261201"})
+        self.assertEqual(calls[1][2]["referer"], m.DEFAULT_ACT_URL)
+
+    def test_run_qwhd_mark_handles_check_only_already_signed_and_have_marked(self):
+        class AlreadySession:
+            def post(self, url, json=None, headers=None, timeout=30):
+                if url.endswith("/markstatus"):
+                    return SimpleNamespace(
+                        status_code=200,
+                        json=lambda: {
+                            "code": "SUCCESS",
+                            "data": {
+                                "userinfo": {"accumulateTimes": 5},
+                                "markstatus": [{"date": "20261201", "status": "1"}],
+                                "taskAwardChance": [{"id": "501"}],
+                            },
+                        },
+                    )
+                raise AssertionError(f"should not call {url}")
+
+        chk = m.run_qwhd_mark(AlreadySession(), m.DEFAULT_ACT_URL, check_only=True, claim=False, today="20261201")
+        self.assertTrue(chk["already"])
+        self.assertIn("今日已签到=True", chk["summary"])
+        self.assertIn("可领奖励=1项", chk["summary"])
+
+        no_claim = m.run_qwhd_mark(AlreadySession(), m.DEFAULT_ACT_URL, check_only=False, claim=False, today="20261201")
+        self.assertTrue(no_claim["already"])
+        self.assertEqual(no_claim["awards"], [])
+
+        class HaveMarkedSession:
+            def post(self, url, json=None, headers=None, timeout=30):
+                if url.endswith("/markstatus"):
+                    return SimpleNamespace(
+                        status_code=200,
+                        json=lambda: {
+                            "code": "SUCCESS",
+                            "data": {
+                                "userinfo": {"accumulateTimes": 6},
+                                "markstatus": [],
+                                "taskAwardChance": [],
+                            },
+                        },
+                    )
+                if url.endswith("/domark"):
+                    return SimpleNamespace(
+                        status_code=200,
+                        json=lambda: {"code": "FAIL", "status": "HAVE_MARKED", "msg": "今日已签到"},
+                    )
+                raise AssertionError(f"unexpected url: {url}")
+
+        hm = m.run_qwhd_mark(HaveMarkedSession(), m.DEFAULT_ACT_URL, check_only=False, claim=True, today="20261201")
+        self.assertTrue(hm["already"])
+        self.assertIn("今日已签到", hm["summary"])
+
+    def test_cli_dual_checkin_flags_and_partial_failure_isolation(self):
+        def make_fake_jsyd_session():
+            sess = SimpleNamespace()
+            sess._qwhd_session = object()
+            sess._qwhd_referer = m.DEFAULT_ACT_URL
+            return sess
+
+        jsyd_already = {
+            "resultCode": "1",
+            "resultObj": {"isLogin": True, "isSignToday": True, "monthSignCnt": 1, "today": "20261201"},
+        }
+
+        # 1) 双签成功（江苏已签 + 签到有礼新签）→ 标题应为「成功」且两项均在通知内
+        sent = []
+        with mock.patch.object(m, "connect", return_value=make_fake_jsyd_session()), \
+                mock.patch.object(m, "act", return_value=jsyd_already), \
+                mock.patch.object(
+                    m,
+                    "run_qwhd_mark",
+                    return_value={
+                        "ok": True,
+                        "already": False,
+                        "accumulate_days": 1,
+                        "prize": "通用流量 50MB",
+                        "awards": [],
+                        "summary": "签到有礼：签到成功，累计签到 1 天，奖品：通用流量 50MB。",
+                    },
+                ) as qwhd_mock, \
+                mock.patch.object(m, "send_feishu", side_effect=lambda t, b: sent.append((t, b)) or True):
+            rc, out = self.run_cli([
+                "--profile", str(self.profile_path),
+                "--state-file", str(self.state_path),
+                "--now",
+                "--min-interval", "0",
+            ])
+        self.assertEqual(rc, 0)
+        qwhd_mock.assert_called_once()
+        self.assertEqual(sent[0][0], "中国移动签到 · 成功")
+        self.assertIn("江苏签到：", sent[0][1])
+        self.assertIn("签到有礼：签到成功", sent[0][1])
+        self.assertEqual(out.count("签到有礼：签到成功"), 1)
+
+        # 2) --no-qwhd 跳过全国签到，--no-claim 关闭领奖
+        with mock.patch.object(m, "connect", return_value=make_fake_jsyd_session()), \
+                mock.patch.object(m, "act", return_value=jsyd_already), \
+                mock.patch.object(m, "run_qwhd_mark", side_effect=AssertionError("must skip qwhd")), \
+                mock.patch.object(m, "send_feishu", return_value=True):
+            rc_skip, _ = self.run_cli([
+                "--profile", str(self.profile_path),
+                "--state-file", str(self.state_path),
+                "--now",
+                "--no-qwhd",
+                "--min-interval", "0",
+            ])
+        self.assertEqual(rc_skip, 0)
+
+        with mock.patch.object(m, "connect", return_value=make_fake_jsyd_session()), \
+                mock.patch.object(m, "act", return_value=jsyd_already), \
+                mock.patch.object(
+                    m,
+                    "run_qwhd_mark",
+                    return_value={
+                        "ok": True, "already": True, "accumulate_days": 1,
+                        "prize": "", "awards": [], "summary": "签到有礼：今日已签到，累计签到 1 天。",
+                    },
+                ) as no_claim_mock, \
+                mock.patch.object(m, "send_feishu", return_value=True):
+            rc_nc, _ = self.run_cli([
+                "--profile", str(self.profile_path),
+                "--state-file", str(self.state_path),
+                "--now",
+                "--no-claim",
+                "--min-interval", "0",
+            ])
+        self.assertEqual(rc_nc, 0)
+        self.assertFalse(no_claim_mock.call_args.kwargs["claim"])
+
+        # 3) --check 查询双活动且不发飞书
+        with mock.patch.object(m, "connect", return_value=make_fake_jsyd_session()), \
+                mock.patch.object(m, "act", return_value=jsyd_already), \
+                mock.patch.object(
+                    m,
+                    "run_qwhd_mark",
+                    return_value={
+                        "ok": True, "already": False, "accumulate_days": 1,
+                        "prize": "", "awards": [], "summary": "签到有礼：今日已签到=False 累计签到=1天 可领奖励=0项",
+                    },
+                ) as chk_mock, \
+                mock.patch.object(m, "send_feishu", side_effect=AssertionError("check must not notify")):
+            rc_chk, out_chk = self.run_cli([
+                "--profile", str(self.profile_path),
+                "--state-file", str(self.state_path),
+                "--check",
+                "--min-interval", "0",
+            ])
+        self.assertEqual(rc_chk, 0)
+        self.assertTrue(chk_mock.call_args.kwargs["check_only"])
+        self.assertIn("签到有礼：今日已签到=False", out_chk)
+
+        # 4) 江苏成功但全国签到失败：隔离为部分完成、脱敏错误、不触发熔断
+        partial_sent = []
+        with mock.patch.object(m, "connect", return_value=make_fake_jsyd_session()), \
+                mock.patch.object(m, "act", return_value=jsyd_already), \
+                mock.patch.object(m, "run_qwhd_mark", side_effect=RuntimeError("markstatus failed 13800000000")), \
+                mock.patch.object(m, "send_feishu", side_effect=lambda t, b: partial_sent.append((t, b)) or True):
+            rc_part, out_part = self.run_cli([
+                "--profile", str(self.profile_path),
+                "--state-file", str(self.state_path),
+                "--now",
+                "--min-interval", "0",
+            ])
+        self.assertEqual(rc_part, 1)
+        self.assertEqual(partial_sent[0][0], "中国移动签到 · 部分完成")
+        self.assertNotIn("13800000000", partial_sent[0][1] + out_part)
+        self.assertFalse(m.load_state(self.state_path)["locked"])
+
+    def test_connect_jsyd_retries_once_with_fresh_jt_token_on_crm_error_and_decouples_from_qwhd(self):
+        profile = make_profile(package_name="cn.10086.app", cv="12.5.8")
+
+        # 1) DEL710091 / cc_cgetuserinfo 瞬时故障：重拿新 jtToken 并退避重试 1 次后恢复
+        jt_tokens = iter(["JT_TOKEN_1", "JT_TOKEN_2"])
+        seen_tokens = []
+        sleeps = []
+
+        def fake_jsyd_login(_prof, token):
+            seen_tokens.append(token)
+            if len(seen_tokens) == 1:
+                raise RuntimeError("jtWx10086AuthLogin 失败: 0001 DEL710091接口调用失败:调用CRM系统cc_cgetuserinfo")
+            return SimpleNamespace(ok=True)
+
+        with mock.patch.object(m, "get_jt_token", side_effect=lambda *_a: next(jt_tokens)) as jt_mock, \
+                mock.patch.object(m, "jsyd_login", side_effect=fake_jsyd_login):
+            sess = m.connect_jsyd(object(), m.DEFAULT_ACT_URL, profile, sleep_fn=sleeps.append)
+        self.assertTrue(sess.ok)
+        self.assertEqual(jt_mock.call_count, 2)
+        self.assertEqual(seen_tokens, ["JT_TOKEN_1", "JT_TOKEN_2"])
+        self.assertEqual(len(sleeps), 1)
+
+        # 2) 非瞬时业务错误不重试
+        with mock.patch.object(m, "get_jt_token", return_value="JT_ONCE") as jt_once, \
+                mock.patch.object(m, "jsyd_login", side_effect=RuntimeError("jtWx10086AuthLogin 失败: 403 非法参数")):
+            with self.assertRaises(RuntimeError):
+                m.connect_jsyd(object(), m.DEFAULT_ACT_URL, profile, sleep_fn=lambda _s: self.fail("must not sleep"))
+        self.assertEqual(jt_once.call_count, 1)
+
+        # 3) connect() 在江苏登录彻底失败时仍返回带 _qwhd_session 与 _jsyd_error 的对象，不阻塞全国签到
+        fake_qwhd = object()
+        with mock.patch.object(m, "mint_session", return_value="JSESSIONID=OK"), \
+                mock.patch.object(m, "exchange_qwhd", return_value=(fake_qwhd, m.DEFAULT_ACT_URL)), \
+                mock.patch.object(m, "connect_jsyd", side_effect=RuntimeError("DEL710091 CRM down 13800000000")):
+            container = m.connect(profile)
+        self.assertIs(container._qwhd_session, fake_qwhd)
+        self.assertIsInstance(container._jsyd_error, RuntimeError)
+
+        # 4) CLI 双签：江苏失败时全国「签到有礼」依然照常执行，推送「部分完成」并脱敏
+        sent = []
+        with mock.patch.object(m, "connect", return_value=container), \
+                mock.patch.object(m, "act", side_effect=AssertionError("must not call act when _jsyd_error set")), \
+                mock.patch.object(
+                    m,
+                    "run_qwhd_mark",
+                    return_value={
+                        "ok": True,
+                        "already": False,
+                        "accumulate_days": 2,
+                        "prize": "通用流量 50MB",
+                        "awards": [],
+                        "summary": "签到有礼：签到成功，累计签到 2 天，奖品：通用流量 50MB。",
+                    },
+                ) as qwhd_mock, \
+                mock.patch.object(m, "send_feishu", side_effect=lambda t, b: sent.append((t, b)) or True):
+            rc, out = self.run_cli([
+                "--profile", str(self.profile_path),
+                "--state-file", str(self.state_path),
+                "--now",
+                "--min-interval", "0",
+            ])
+        self.assertEqual(rc, 1)
+        qwhd_mock.assert_called_once()
+        self.assertEqual(sent[0][0], "中国移动签到 · 部分完成")
+        self.assertIn("江苏签到：失败", sent[0][1])
+        self.assertIn("签到有礼：签到成功", sent[0][1])
+        self.assertNotIn("13800000000", sent[0][1] + out)
+        self.assertFalse(m.load_state(self.state_path)["locked"])
+
+        # 5) CLI --check：江苏失败时依然继续查询全国签到有礼且不发飞书
+        with mock.patch.object(m, "connect", return_value=container), \
+                mock.patch.object(
+                    m,
+                    "run_qwhd_mark",
+                    return_value={
+                        "ok": True, "already": True, "accumulate_days": 2,
+                        "prize": "", "awards": [], "summary": "签到有礼：今日已签到=True 累计签到=2天 可领奖励=0项",
+                    },
+                ), \
+                mock.patch.object(m, "send_feishu", side_effect=AssertionError("check must not notify")):
+            rc_chk, out_chk = self.run_cli([
+                "--profile", str(self.profile_path),
+                "--state-file", str(self.state_path),
+                "--check",
+                "--min-interval", "0",
+            ])
+        self.assertEqual(rc_chk, 1)
+        self.assertIn("江苏签到查询失败", out_chk)
+        self.assertIn("签到有礼：今日已签到=True", out_chk)
+
+        # 6) 两个活动同时失败时推送「失败」而非「部分完成」
+        both_sent = []
+        with mock.patch.object(m, "connect", return_value=container), \
+                mock.patch.object(m, "run_qwhd_mark", side_effect=RuntimeError("markstatus down")), \
+                mock.patch.object(m, "send_feishu", side_effect=lambda t, b: both_sent.append((t, b)) or True):
+            rc_both, _ = self.run_cli([
+                "--profile", str(self.profile_path),
+                "--state-file", str(self.state_path),
+                "--now",
+                "--min-interval", "0",
+            ])
+        self.assertEqual(rc_both, 1)
+        self.assertEqual(both_sent[0][0], "中国移动签到 · 失败")
+        self.assertIn("江苏签到：失败", both_sent[0][1])
+        self.assertIn("签到有礼：失败", both_sent[0][1])
 
 
 if __name__ == "__main__":

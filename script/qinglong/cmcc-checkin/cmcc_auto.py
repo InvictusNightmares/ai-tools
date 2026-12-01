@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""中国移动江苏 act2510 自动签到（会话自动续期 + 风控硬熔断）。
+"""中国移动自动签到（全国「签到有礼」+ 江苏 act2510，会话自动续期 + 风控硬熔断）。
 
 链路：
   1. autoLogin 现签 client.app.coc 会话（冷启动不带伪造 Cookie，x-sign 第 4 段用 "null"）
-  2. appTokenLogin 换 QWHD 会话
-  3. getYDRZToken(sourceId=039014) 换 JSYD jtToken
-  4. jtWx10086AuthLogin 换江苏活动 Cookie
-  5. initIndexPage 查状态，必要时 doSign
+  2. appTokenLogin 换 QWHD 会话（QWHD_SESSION_TOKEN）
+  3. 全国「签到有礼」（mark31）：markstatus 查状态 → 必要时 domark 签到 → taskAward 领累计奖
+  4. getYDRZToken(sourceId=039014) 换 JSYD jtToken → jtWx10086AuthLogin 换江苏活动 Cookie
+  5. 江苏 act2510：initIndexPage 查状态，必要时 doSign
 
 兼容全国版「中国移动」（cn.10086.app v12.5.8）与「中国移动江苏」（com.jsmcc.ZP7267A6ES v12.0.5），
 支持 uamonekeylogin/autoLogin 与 uamrandcodelogin/autoLogin 等接口路径。
@@ -52,6 +52,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlsplit, urlunsplit
 
 try:
@@ -72,6 +73,7 @@ TOK_KEY, TOK_IV = b"bAIgvwAuA4tbDr9d", b"9791027341711819"
 QWHD_BASE = "https://wx.10086.cn"
 SSO_LOGIN = QWHD_BASE + "/qwhdsso/login"
 DEFAULT_ACT_URL = QWHD_BASE + "/qwhdhub/qwhdmark/1021122301?channelId=P00000109876"
+QWHD_MARK_API = QWHD_BASE + "/qwhdhub/api/mark/mark31"
 JSYD_LOGIN = "https://wap.js.10086.cn/vw/gateway/auth/auth/jtWx10086AuthLogin"
 JSYD_ACTION = "https://wap.js.10086.cn/nact/action.do"
 JSYD_REFERER = "https://wap.js.10086.cn/nact/resource/2510/html/index.html"
@@ -670,34 +672,51 @@ def clear_lockout(state_path, now_fn=None):
         return was_locked
 
 
-def mint_session(profile, cookie=None, session=None):
+TRANSIENT_GATEWAY_STATUSES = {502, 503, 504}
+
+
+def mint_session(profile, cookie=None, session=None, sleep_fn=None):
     url = profile["auto_login_url"]
     template = profile["auto_login_template"]
     plain = json.dumps(template, separators=(",", ":"), ensure_ascii=False)
-    headers = build_headers(
-        url,
-        plain,
-        cookie,
-        profile["xk"],
-        resolve_auto_login_ua(profile),
-    )
-    client = session or new_session()
-    response = client.post(url, data=encrypt_body(plain), headers=headers, timeout=25)
-    payload = decrypt_response(response.content)
-    if not isinstance(payload, dict) or payload.get("retCode") is None:
-        raise AutoLoginError(
-            ret_code="",
-            ret_desc=f"响应无法解密（HTTP {response.status_code}）",
-            http_status=response.status_code,
+    sleeper = sleep_fn or time.sleep
+    max_attempts = 2
+
+    for attempt in range(1, max_attempts + 1):
+        headers = build_headers(
+            url,
+            plain,
+            cookie,
+            profile["xk"],
+            resolve_auto_login_ua(profile),
         )
-    code = str(payload.get("retCode")).strip()
-    desc = str(payload.get("retDesc") or "").strip()
-    if code != "000000":
-        raise AutoLoginError(ret_code=code, ret_desc=desc, http_status=response.status_code)
-    set_cookie = response.headers.get("Set-Cookie")
-    if not set_cookie:
-        raise RuntimeError("autoLogin 未返回 Set-Cookie")
-    return set_cookie
+        client = session or new_session()
+        try:
+            response = client.post(url, data=encrypt_body(plain), headers=headers, timeout=25)
+        except (requests.ConnectionError, requests.Timeout):
+            if attempt < max_attempts:
+                sleeper(random.uniform(5, 8))
+                continue
+            raise
+
+        payload = decrypt_response(response.content)
+        if not isinstance(payload, dict) or payload.get("retCode") is None:
+            if response.status_code in TRANSIENT_GATEWAY_STATUSES and attempt < max_attempts:
+                sleeper(random.uniform(5, 8))
+                continue
+            raise AutoLoginError(
+                ret_code="",
+                ret_desc=f"响应无法解密（HTTP {response.status_code}）",
+                http_status=response.status_code,
+            )
+        code = str(payload.get("retCode")).strip()
+        desc = str(payload.get("retDesc") or "").strip()
+        if code != "000000":
+            raise AutoLoginError(ret_code=code, ret_desc=desc, http_status=response.status_code)
+        set_cookie = response.headers.get("Set-Cookie")
+        if not set_cookie:
+            raise RuntimeError("autoLogin 未返回 Set-Cookie")
+        return set_cookie
 
 
 def exchange_qwhd(profile, app_cookie):
@@ -839,11 +858,234 @@ def streak_days(result):
     return count
 
 
+def query_qwhd_markstatus(session, referer):
+    response = session.post(
+        f"{QWHD_MARK_API}/markstatus",
+        json={},
+        headers=api_headers(referer),
+        timeout=30,
+    )
+    try:
+        data = response.json()
+    except ValueError:
+        raise RuntimeError(f"签到有礼 markstatus 返回非 JSON（HTTP {response.status_code}）")
+    if not isinstance(data, dict) or data.get("code") != "SUCCESS" or not isinstance(data.get("data"), dict):
+        code = data.get("code") if isinstance(data, dict) else f"HTTP {response.status_code}"
+        msg = str(data.get("msg") or "")[:80] if isinstance(data, dict) else ""
+        raise RuntimeError(f"签到有礼 markstatus 失败: {code} {msg}".strip())
+    return data["data"]
+
+
+def do_qwhd_mark(session, referer, date_str):
+    response = session.post(
+        f"{QWHD_MARK_API}/domark",
+        json={"date": date_str},
+        headers=api_headers(referer),
+        timeout=30,
+    )
+    try:
+        data = response.json()
+    except ValueError:
+        raise RuntimeError(f"签到有礼 domark 返回非 JSON（HTTP {response.status_code}）")
+    return data if isinstance(data, dict) else {}
+
+
+def parse_qwhd_prize(mark_result):
+    data = mark_result.get("data") if isinstance(mark_result, dict) else None
+    prize = data.get("markPrize") if isinstance(data, dict) else None
+    if not isinstance(prize, dict):
+        return ""
+    name = str(prize.get("name") or "").strip()
+    val = prize.get("prizeValue")
+    cat = str(prize.get("prizeCategory") or "").upper()
+    unit = {"FLOW": "MB", "FEE": "元"}.get(cat, "")
+    amount = f"{val}{unit}" if val not in (None, "") else ""
+    parts = [p for p in (name, amount) if p]
+    return " ".join(parts)
+
+
+def claim_qwhd_task_awards(session, referer, status_data, sleep_fn=None):
+    sleeper = sleep_fn or time.sleep
+    names = {}
+    for pool_key in ("taskAwardChance", "accumulateTaskInfo", "myTaskInfo"):
+        for item in status_data.get(pool_key) or []:
+            if not isinstance(item, dict):
+                continue
+            tid = item.get("id")
+            if not tid or names.get(tid):
+                continue
+            prize = item.get("prize") if isinstance(item.get("prize"), dict) else {}
+            name = str(prize.get("name") or item.get("lotteryText") or item.get("prizeAlertText") or "").strip()
+            if name:
+                names[tid] = name
+
+    awards = []
+    chances = [
+        t for t in (status_data.get("taskAwardChance") or [])
+        if isinstance(t, dict) and re.fullmatch(r"[0-9A-Za-z_-]+", str(t.get("id") or "").strip())
+    ]
+    for idx, task in enumerate(chances):
+        tid = str(task["id"]).strip()
+        label_bits = []
+        if task.get("taskType") == "accumulate" and task.get("num"):
+            label_bits.append(f"累计{task['num']}签")
+        if names.get(task["id"]):
+            label_bits.append(names[task["id"]])
+        label = f"任务{tid}" + (f"（{'·'.join(label_bits)}）" if label_bits else "")
+        try:
+            response = session.post(
+                f"{QWHD_MARK_API}/taskAward/{tid}",
+                json={},
+                headers=api_headers(referer),
+                timeout=30,
+            )
+            resp = response.json()
+        except Exception as exc:  # noqa: BLE001
+            awards.append(f"{label}: 领取异常 {type(exc).__name__}")
+            continue
+        data = resp.get("data") if isinstance(resp, dict) else None
+        if isinstance(data, dict) and data.get("prizeName"):
+            val = data.get("prizeValue")
+            unit = {"FLOW": "MB", "FEE": "元"}.get(str(data.get("prizeCategory") or "").upper(), "")
+            amount = f"{val}{unit}" if val not in (None, "") else ""
+            awards.append(f"{label} 领到 {data['prizeName']}" + (f"（{amount}）" if amount else ""))
+        else:
+            status_text = (resp.get("status") or resp.get("code") or "?") if isinstance(resp, dict) else "?"
+            msg = str(resp.get("msg") or "").strip() if isinstance(resp, dict) else ""
+            awards.append(f"{label}: {status_text}" + (f" {msg[:40]}" if msg else ""))
+        if idx + 1 < len(chances):
+            sleeper(random.uniform(1, 2))
+    return awards
+
+
+def run_qwhd_mark(session, referer, *, check_only=False, claim=True, today=None, sleep_fn=None):
+    """在既有 QWHD 会话上执行全国「签到有礼」（mark31）查询/签到/领奖。"""
+    date_str = today or datetime.now(TZ_SHANGHAI).strftime("%Y%m%d")
+    status_data = query_qwhd_markstatus(session, referer)
+    userinfo = status_data.get("userinfo") if isinstance(status_data.get("userinfo"), dict) else {}
+    acc = userinfo.get("accumulateTimes", "?")
+    signed_today = any(
+        isinstance(item, dict)
+        and str(item.get("date") or "") == date_str
+        and str(item.get("status") or "") == "1"
+        for item in (status_data.get("markstatus") or [])
+    )
+    chances = [t for t in (status_data.get("taskAwardChance") or []) if isinstance(t, dict) and t.get("id")]
+
+    if check_only:
+        summary = f"签到有礼：今日已签到={signed_today} 累计签到={acc}天 可领奖励={len(chances)}项"
+        return {
+            "ok": True,
+            "already": signed_today,
+            "accumulate_days": acc,
+            "prize": "",
+            "awards": [],
+            "summary": summary,
+        }
+
+    prize = ""
+    already = signed_today
+    if not signed_today:
+        result = do_qwhd_mark(session, referer, date_str)
+        code = str(result.get("code") or "")
+        status = str(result.get("status") or "")
+        msg = str(result.get("msg") or "")
+        if code == "SUCCESS" or "已签" in msg or status == "HAVE_MARKED":
+            already = status == "HAVE_MARKED" or ("已签" in msg and code != "SUCCESS")
+            prize = parse_qwhd_prize(result)
+            try:
+                status_data = query_qwhd_markstatus(session, referer)
+                userinfo = status_data.get("userinfo") if isinstance(status_data.get("userinfo"), dict) else {}
+                acc = userinfo.get("accumulateTimes", acc)
+            except Exception:  # noqa: BLE001
+                pass
+        else:
+            raise RuntimeError(f"签到有礼 domark 失败: code={code} status={status} msg={msg[:80]}")
+
+    awards = []
+    if claim:
+        try:
+            awards = claim_qwhd_task_awards(session, referer, status_data, sleep_fn=sleep_fn)
+        except Exception as exc:  # noqa: BLE001
+            awards = [f"领奖异常: {type(exc).__name__}"]
+
+    action = "今日已签到" if already else "签到成功"
+    bits = [f"签到有礼：{action}，累计签到 {acc} 天"]
+    if prize:
+        bits.append(f"奖品：{prize}")
+    if awards:
+        bits.append("领奖：" + "；".join(awards))
+    return {
+        "ok": True,
+        "already": already,
+        "accumulate_days": acc,
+        "prize": prize,
+        "awards": awards,
+        "summary": "，".join(bits) + "。",
+    }
+
+
+TRANSIENT_JSYD_CRM_HINTS = ("DEL710091", "cc_cgetuserinfo", "调用CRM", "超时", "系统繁忙")
+
+
+def _is_transient_jsyd_error(text):
+    lowered = str(text or "")
+    return any(hint in lowered for hint in TRANSIENT_JSYD_CRM_HINTS)
+
+
+def connect_jsyd(qwhd, referer, profile, *, sleep_fn=None):
+    """用既有 QWHD 会话换江苏 jtToken 并登录；CRM 瞬时异常时用新 jtToken 退避重试 1 次。"""
+    sleeper = sleep_fn or time.sleep
+    max_attempts = 2
+    for attempt in range(1, max_attempts + 1):
+        try:
+            jt_token = get_jt_token(qwhd, referer, profile["source_id"])
+        except requests.RequestException as exc:
+            if attempt < max_attempts:
+                sleeper(random.uniform(3, 5))
+                continue
+            raise RuntimeError(f"[getYDRZToken] {type(exc).__name__}: {exc}") from exc
+
+        try:
+            return jsyd_login(profile, jt_token)
+        except requests.RequestException as exc:
+            if attempt < max_attempts:
+                sleeper(random.uniform(3, 5))
+                continue
+            raise RuntimeError(f"[jsyd_login] {type(exc).__name__}: {exc}") from exc
+        except RuntimeError as exc:
+            if attempt < max_attempts and _is_transient_jsyd_error(str(exc)):
+                sleeper(random.uniform(3, 5))
+                continue
+            raise
+
+
 def connect(profile):
-    app_cookie = mint_session(profile)
-    qwhd, referer = exchange_qwhd(profile, app_cookie)
-    jt_token = get_jt_token(qwhd, referer, profile["source_id"])
-    return jsyd_login(profile, jt_token)
+    try:
+        app_cookie = mint_session(profile)
+    except AutoLoginError:
+        raise
+    except requests.RequestException as exc:
+        raise RuntimeError(f"[autoLogin] {type(exc).__name__}: {exc}") from exc
+
+    try:
+        qwhd, referer = exchange_qwhd(profile, app_cookie)
+    except requests.RequestException as exc:
+        raise RuntimeError(f"[appTokenLogin] {type(exc).__name__}: {exc}") from exc
+
+    jsyd = None
+    jsyd_error = None
+    try:
+        jsyd = connect_jsyd(qwhd, referer, profile)
+    except Exception as exc:  # noqa: BLE001 - 江苏登录异常不阻塞全国「签到有礼」
+        jsyd_error = exc
+
+    if jsyd is None:
+        jsyd = SimpleNamespace()
+    jsyd._qwhd_session = qwhd
+    jsyd._qwhd_referer = referer
+    jsyd._jsyd_error = jsyd_error
+    return jsyd
 
 
 def send_feishu(title, body):
@@ -955,11 +1197,13 @@ def maybe_startup_delay(args, sleep_fn=None, randint_fn=None, now_fn=None):
 
 
 def main(argv):
-    parser = argparse.ArgumentParser(description="中国移动江苏 act2510 自动签到")
+    parser = argparse.ArgumentParser(description="中国移动自动签到（全国「签到有礼」+ 江苏 act2510）")
     parser.add_argument("--check", action="store_true", help="只查状态，不签到（跳过随机延迟）")
     parser.add_argument("--dry-run", action="store_true", help="纯离线校验配置、签名与风控状态，不发任何请求")
     parser.add_argument("--now", action="store_true", help="跳过非整点随机启动延迟立即执行")
     parser.add_argument("--clear-lockout", action="store_true", help="清除持久化风控熔断状态并退出（不发网络请求）")
+    parser.add_argument("--no-qwhd", action="store_true", help="跳过全国「签到有礼」（仅执行江苏 act2510）")
+    parser.add_argument("--no-claim", action="store_true", help="全国「签到有礼」不自动领取累计/连签奖励")
     parser.add_argument("--profile", default="")
     parser.add_argument("--state-file", default="")
     parser.add_argument(
@@ -1057,36 +1301,112 @@ def main(argv):
 
     try:
         session = connect(profile)
-        init = act(session, profile, "initIndexPage")
-        result = init.get("resultObj") or {}
-        if str(init.get("resultCode")) != "1" or not result.get("isLogin"):
-            raise RuntimeError("活动会话未登录")
-        already = bool(result.get("isSignToday"))
-        month = result.get("monthSignCnt")
-        streak = streak_days(result)
-        print(f"登录=成功 今日已签到={already} 连续签到={streak}天 本月已签={month}天")
+        qwhd_session = getattr(session, "_qwhd_session", None)
+        qwhd_referer = getattr(session, "_qwhd_referer", "") or profile.get("act_url", DEFAULT_ACT_URL)
+        qwhd_enabled = (
+            qwhd_session is not None
+            and not args.no_qwhd
+            and profile.get("enable_qwhd_mark", True) is not False
+        )
+        claim_enabled = not args.no_claim and profile.get("claim_qwhd_awards", True) is not False
+
+        jsyd_error = None
+        jsyd_body = ""
+        jsyd_signed_now = False
+        pre_jsyd_exc = getattr(session, "_jsyd_error", None)
+        if pre_jsyd_exc is not None:
+            jsyd_error = sanitize_text(f"{type(pre_jsyd_exc).__name__}: {pre_jsyd_exc}", profile)
+        else:
+            try:
+                init = act(session, profile, "initIndexPage")
+                result = init.get("resultObj") or {}
+                if str(init.get("resultCode")) != "1" or not result.get("isLogin"):
+                    raise RuntimeError("活动会话未登录")
+                already = bool(result.get("isSignToday"))
+                month = result.get("monthSignCnt")
+                streak = streak_days(result)
+                print(f"登录=成功 今日已签到={already} 连续签到={streak}天 本月已签={month}天")
+                if not args.check:
+                    if already:
+                        jsyd_body = f"今日已签到，已连续签到 {streak} 天，本月已签到 {month} 天。"
+                        jsyd_signed_now = False
+                    else:
+                        sign = act(session, profile, "doSign", "&fxmobile=")
+                        if str(sign.get("resultCode")) != "1":
+                            raise RuntimeError(f"doSign 失败: resultCode={sign.get('resultCode')}")
+                        after = act(session, profile, "initIndexPage")
+                        after_obj = after.get("resultObj") or {}
+                        if not after_obj.get("isSignToday"):
+                            raise RuntimeError("doSign 后仍未确认今日签到")
+                        month = after_obj.get("monthSignCnt", month)
+                        streak = streak_days(after_obj)
+                        jsyd_body = f"签到成功，已连续签到 {streak} 天，本月已签到 {month} 天。"
+                        jsyd_signed_now = True
+            except Exception as exc:  # noqa: BLE001 - 江苏活动失败不阻塞全国「签到有礼」
+                jsyd_error = sanitize_text(f"{type(exc).__name__}: {exc}", profile)
 
         if args.check:
-            record_outcome(state_path, current_hash, "check_ok")
-            return 0
+            if jsyd_error:
+                print("江苏签到查询失败：" + jsyd_error)
+            qwhd_error = None
+            if qwhd_enabled:
+                try:
+                    qwhd_res = run_qwhd_mark(qwhd_session, qwhd_referer, check_only=True, claim=False)
+                    print(qwhd_res["summary"])
+                except Exception as exc:  # noqa: BLE001
+                    qwhd_error = sanitize_text(f"{type(exc).__name__}: {exc}", profile)
+                    print("签到有礼查询失败：" + qwhd_error)
+            if not jsyd_error and not qwhd_error:
+                record_outcome(state_path, current_hash, "check_ok")
+                return 0
+            record_outcome(state_path, current_hash, "check_partial" if (jsyd_error is None or qwhd_error is None) else "check_error")
+            return 1
 
-        if already:
-            body = f"今日已签到，已连续签到 {streak} 天，本月已签到 {month} 天。"
-            title = "中国移动签到 · 已签到"
-            record_outcome(state_path, current_hash, "already_signed")
-        else:
-            sign = act(session, profile, "doSign", "&fxmobile=")
-            if str(sign.get("resultCode")) != "1":
-                raise RuntimeError(f"doSign 失败: resultCode={sign.get('resultCode')}")
-            after = act(session, profile, "initIndexPage")
-            after_obj = after.get("resultObj") or {}
-            if not after_obj.get("isSignToday"):
-                raise RuntimeError("doSign 后仍未确认今日签到")
-            month = after_obj.get("monthSignCnt", month)
-            streak = streak_days(after_obj)
-            body = f"签到成功，已连续签到 {streak} 天，本月已签到 {month} 天。"
-            title = "中国移动签到 · 成功"
-            record_outcome(state_path, current_hash, "signed")
+        qwhd_res = None
+        qwhd_error = None
+        if qwhd_enabled:
+            try:
+                qwhd_res = run_qwhd_mark(qwhd_session, qwhd_referer, check_only=False, claim=claim_enabled)
+            except Exception as exc:  # noqa: BLE001
+                qwhd_error = sanitize_text(f"{type(exc).__name__}: {exc}", profile)
+
+        if qwhd_enabled:
+            lines = [
+                f"江苏签到：{jsyd_body}" if not jsyd_error else f"江苏签到：失败（{jsyd_error}）"
+            ]
+            if qwhd_res:
+                lines.append(qwhd_res["summary"])
+            elif qwhd_error:
+                lines.append(f"签到有礼：失败（{qwhd_error}）")
+            body = "\n".join(lines)
+            if jsyd_error and qwhd_error:
+                title = "中国移动签到 · 失败"
+                record_outcome(state_path, current_hash, "dual_error")
+            elif jsyd_error:
+                title = "中国移动签到 · 部分完成"
+                record_outcome(state_path, current_hash, "partial_jsyd_error")
+            elif qwhd_error:
+                title = "中国移动签到 · 部分完成"
+                record_outcome(state_path, current_hash, "partial_qwhd_error")
+            elif jsyd_signed_now or (qwhd_res and not qwhd_res["already"]):
+                title = "中国移动签到 · 成功"
+                record_outcome(state_path, current_hash, "signed")
+            else:
+                title = "中国移动签到 · 已签到"
+                record_outcome(state_path, current_hash, "already_signed")
+            print(body)
+            print("飞书通知已发送" if send_feishu(title, body) else "未配置或发送失败飞书通知")
+            return 0 if (not jsyd_error and not qwhd_error) else 1
+
+        if jsyd_error:
+            record_outcome(state_path, current_hash, "error:jsyd")
+            print("任务失败：" + jsyd_error)
+            send_feishu("中国移动签到 · 失败", jsyd_error)
+            return 1
+
+        body = jsyd_body
+        title = "中国移动签到 · 成功" if jsyd_signed_now else "中国移动签到 · 已签到"
+        record_outcome(state_path, current_hash, "signed" if jsyd_signed_now else "already_signed")
         print(body)
         print("飞书通知已发送" if send_feishu(title, body) else "未配置或发送失败飞书通知")
         return 0
