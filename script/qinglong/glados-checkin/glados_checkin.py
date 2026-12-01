@@ -25,7 +25,8 @@
 
 用法：
   python3 glados_checkin.py --check     # 只读：校验 Cookie / 查询积分，不签到
-  python3 glados_checkin.py             # 正常签到
+  python3 glados_checkin.py             # 正常签到（若今日流水已有签到记录则自动跳过）
+  python3 glados_checkin.py --force     # 忽略今日流水记录，强制执行签到流程
   python3 glados_checkin.py --self-test # 校验 proof 算法
 """
 
@@ -92,6 +93,31 @@ def fmt_number(raw, signed=False):
     if signed and num >= 0:
         text = "+" + text
     return text
+
+
+def checked_in_today(points_res, today=None):
+    """根据积分流水中 checkin 记录判断今日是否已完成签到。"""
+    history = points_res.get("history") if isinstance(points_res, dict) else None
+    if not isinstance(history, list):
+        return False
+    today = today or datetime.now().strftime("%Y-%m-%d")
+    for item in history:
+        if not isinstance(item, dict):
+            continue
+        business = str(item.get("business", "")).strip().lower()
+        if "checkin" not in business:
+            continue
+        detail = str(item.get("detail") or "").strip()
+        if detail == today:
+            return True
+        ts = item.get("time")
+        if isinstance(ts, (int, float)):
+            try:
+                if datetime.fromtimestamp(ts / 1000).strftime("%Y-%m-%d") == today:
+                    return True
+            except (ValueError, OSError):
+                continue
+    return False
 
 
 def today_gain(points_res):
@@ -519,6 +545,7 @@ def _browser_flow(page, cookie, ua, domain, wait_seconds, remote):
 
     button_re = re.compile(r"签到|check\s*in", re.IGNORECASE)
     btn = None
+    ts_clicks = 0
     deadline = time.monotonic() + 45
     while time.monotonic() < deadline:
         try:
@@ -528,8 +555,30 @@ def _browser_flow(page, cookie, ua, domain, wait_seconds, remote):
                 break
         except Exception:  # noqa: BLE001
             pass
+        # 新版页面先显示 Cloudflare Turnstile，签到按钮会锁定为
+        # "Verification required"；必须先点组件，按钮才会解锁。
+        if ts_clicks < 2:
+            box = _turnstile_widget_box(page)
+            if box and _click_turnstile(page, box):
+                ts_clicks += 1
+                log(f"    页面要求验证，先点击 Turnstile（{ts_clicks}/2）")
         page.wait_for_timeout(500)
     if btn is None:
+        try:
+            candidate = page.locator("button.ckb:not([disabled])").first
+            if candidate.count():
+                btn = candidate
+        except Exception:  # noqa: BLE001
+            pass
+    if btn is None:
+        if _turnstile_widget_box(page):
+            return {"reason": "turnstile"}
+        try:
+            body = page.locator("body").inner_text().lower()
+        except Exception:  # noqa: BLE001
+            body = ""
+        if any(marker in body for marker in REPEAT_MARKERS):
+            return {"code": 1, "repeated": True, "message": "Today's observation logged"}
         return None
 
     captured = {}
@@ -696,9 +745,17 @@ def account_overview(session, cookie, ua, domains):
     points_res, domain = call_with_domains(session, "GET", "/api/user/points", cookie, ua, domains)
     points = fmt_number(points_res.get("points", "?"))
     gain = today_gain(points_res)
+    checked_today = checked_in_today(points_res)
     streak = points_res.get("streak")
     streak = int(streak) if isinstance(streak, (int, float)) and streak >= 0 else None
-    return email, left_days, points, fmt_number(gain, signed=True) if gain is not None else None, streak
+    return (
+        email,
+        left_days,
+        points,
+        fmt_number(gain, signed=True) if gain is not None else None,
+        streak,
+        checked_today,
+    )
 
 
 def send_feishu(title, content):
@@ -802,13 +859,13 @@ def send_push(title, content):
 # 主流程
 # ---------------------------------------------------------------------------
 
-def run_account(idx, cookie, ua, domains, mode, check_only):
+def run_account(idx, cookie, ua, domains, mode, check_only, force=False):
     tag = f"账号{idx + 1}"
     session = requests.Session()
     log(f"===== {tag} 开始 =====")
     log(f"Cookie: {mask_cookie(cookie)}")
 
-    email, left_days, points, gain, streak = account_overview(session, cookie, ua, domains)
+    email, left_days, points, gain, streak, checked_today = account_overview(session, cookie, ua, domains)
     overview_ok = not (email == "?" and points == "?")
     if not overview_ok:
         log(f"{tag} 只读查询失败：Cookie 可能已过期，或 UA 与登录设备不一致")
@@ -821,6 +878,19 @@ def run_account(idx, cookie, ua, domains, mode, check_only):
         return {"tag": tag, "status": "check-only" if overview_ok else "auth",
                 "email": email, "days": left_days, "points": points,
                 "gain": gain, "streak": streak}
+
+    today = datetime.now().strftime("%Y-%m-%d")
+    if not force and not checked_today and load_notified_date() == today:
+        log(f"{tag} 今日已有成功签到记录，跳过重复浏览器签到")
+        return {"tag": tag, "status": "repeat", "email": email,
+                "days": left_days, "points": points, "gain": gain,
+                "streak": streak, "detail": "already-checked-in-state"}
+
+    if checked_today and not force:
+        log(f"{tag} 今日积分流水已有签到记录（{gain or '已入账'}），跳过重复签到")
+        return {"tag": tag, "status": "repeat", "email": email,
+                "days": left_days, "points": points, "gain": gain,
+                "streak": streak, "detail": "already-checked-in-history"}
 
     if mode == "browser":
         result = browser_checkin(cookie, ua, domains, idx)
@@ -838,7 +908,7 @@ def run_account(idx, cookie, ua, domains, mode, check_only):
         status = classify(result)
 
     if status in ("success", "repeat"):
-        email, left_days, points, gain, streak = account_overview(session, cookie, ua, domains)
+        email, left_days, points, gain, streak, _ = account_overview(session, cookie, ua, domains)
         gain_text = f"，今日 {gain}" if gain else ""
         streak_text = f"，已连续签到 {streak} 天" if streak is not None else ""
         log(f"{tag} 签到成功（{status}），积分 {points}{gain_text}{streak_text}，剩余 {left_days} 天")
@@ -907,6 +977,7 @@ def main(argv):
         return 0
 
     check_only = "--check" in argv or "--dry-run" in argv
+    force = "--force" in argv
     mode = os.environ.get("GLADOS_MODE", "auto").strip().lower()
     if mode not in ("auto", "api", "browser"):
         mode = "auto"
@@ -919,7 +990,7 @@ def main(argv):
     results = []
     for idx, (cookie, ua) in enumerate(accounts):
         try:
-            results.append(run_account(idx, cookie, ua, domains, mode, check_only))
+            results.append(run_account(idx, cookie, ua, domains, mode, check_only, force=force))
         except Exception as exc:  # noqa: BLE001 - 单账号异常不阻断其他账号
             log(f"账号{idx + 1} 运行异常：{type(exc).__name__}: {exc}")
             results.append({"tag": f"账号{idx + 1}", "status": "error",

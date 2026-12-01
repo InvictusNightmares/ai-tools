@@ -244,3 +244,59 @@ class CdpUrlTests(unittest.TestCase):
         self.assertEqual(
             g._resolve_cdp_url("http://localhost:9224"), "http://127.0.0.1:9224"
         )
+
+
+class PreCheckSkipTests(unittest.TestCase):
+    def test_checked_in_today_matches_checkin_detail_and_ignores_other_business(self):
+        points_res = {
+            "history": [
+                {"time": 1000, "change": "10", "business": "system:referral", "detail": "2026-12-01"},
+                {"time": 1000, "change": "2", "business": "system:checkin", "detail": "2026-11-30"},
+            ]
+        }
+        self.assertFalse(g.checked_in_today(points_res, today="2026-12-01"))
+        self.assertTrue(g.checked_in_today(points_res, today="2026-11-30"))
+
+    def test_checked_in_today_matches_timestamp_fallback(self):
+        ts_ms = int(g.datetime(2026, 12, 1, 9, 30, 0).timestamp() * 1000)
+        points_res = {
+            "history": [
+                {"time": ts_ms, "change": "0", "business": "system:checkin", "detail": ""},
+            ]
+        }
+        self.assertTrue(g.checked_in_today(points_res, today="2026-12-01"))
+        self.assertFalse(g.checked_in_today(points_res, today="2026-12-02"))
+
+    def test_run_account_skips_browser_and_api_when_already_checked_in_today(self):
+        with mock.patch.object(
+            g,
+            "account_overview",
+            return_value=("user@example.com", "24", "66", "+2", 21, True),
+        ), mock.patch.object(
+            g, "browser_checkin", side_effect=AssertionError("should not open browser")
+        ), mock.patch.object(
+            g, "api_checkin", side_effect=AssertionError("should not post checkin")
+        ):
+            res = g.run_account(0, "gld:sess=1", "UA", ["https://glados.cloud"], "browser", False)
+
+        self.assertEqual(res["status"], "repeat")
+        self.assertEqual(res["points"], "66")
+        self.assertEqual(res["gain"], "+2")
+        self.assertEqual(res["streak"], 21)
+
+    def test_run_account_force_overrides_history_skip(self):
+        with mock.patch.object(
+            g,
+            "account_overview",
+            return_value=("user@example.com", "24", "66", "+2", 21, True),
+        ), mock.patch.object(
+            g,
+            "browser_checkin",
+            return_value={"code": 1, "message": "Checkin Repeats! Please Try Tomorrow"},
+        ) as browser_mock:
+            res = g.run_account(
+                0, "gld:sess=1", "UA", ["https://glados.cloud"], "browser", False, force=True
+            )
+
+        browser_mock.assert_called_once()
+        self.assertEqual(res["status"], "repeat")

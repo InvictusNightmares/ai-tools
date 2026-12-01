@@ -185,7 +185,7 @@ GLADOS_COOKIE='<cookie>' python3 glados_checkin.py --check   # 只读
 GLADOS_COOKIE='<cookie>' python3 glados_checkin.py           # 正式签到
 ```
 
-预期：正式签到输出 `签到成功（success）` 或 `签到成功（repeat）`，并刷新出最新积分/剩余天数；重复运行只返回 `repeat`，不会重复加分。
+预期：正式签到输出 `签到成功（success）` 或 `签到成功（repeat）`，并刷新出最新积分/剩余天数；若签前只读查询到 `/api/user/points` 流水已包含当日 `system:checkin` 记录，将直接跳过浏览器/Turnstile 与重复提交并返回 `repeat`（同一天已发过成功通知时静默退出，传 `--force` 可强制执行）。
 
 ## 排障
 
