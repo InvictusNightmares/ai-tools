@@ -104,6 +104,13 @@ def translate_rule(rule: str) -> list[str]:
         # Overseas UDP/443 QUIC rejection is handled natively by `block-quic = all-proxy` in [General].
         if "(NETWORK,UDP)" in rule and "(DST-PORT,443)" in rule and parts[-1].upper() == "REJECT":
             return []
+        # Mihomo-only Bilibili :8000/:4480 PCDN rules are handled more precisely by
+        # SHADOWROCKET_PCDN_URL_REGEXES (plaintext HTTP path inspection without PROCESS-NAME).
+        if (
+            ("(DST-PORT,8000/4480)" in rule or "(DST-PORT,4480)" in rule)
+            and parts[-1].upper() == "REJECT"
+        ):
+            return []
         raise ValueError(f"unsupported AND rule for Shadowrocket translation: {rule!r}")
 
     if kind == "MATCH":

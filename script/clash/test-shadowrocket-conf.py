@@ -103,6 +103,8 @@ class ShadowrocketConfTests(unittest.TestCase):
             MOD.translate_rule("GEOSITE,unknown-new-site,PROXY")
         with self.assertRaises(ValueError):
             MOD.translate_rule("RULE-SET,unknown-provider,REJECT")
+        with self.assertRaises(ValueError):
+            MOD.translate_rule("AND,((DST-PORT,9999),(NETWORK,TCP)),REJECT")
 
     def test_cli_generates_and_check_detects_drift(self):
         with tempfile.TemporaryDirectory() as td:

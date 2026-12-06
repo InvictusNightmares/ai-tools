@@ -118,6 +118,9 @@ rules:
   # PCDN 拦截：置于国内直连规则前，拦截视频/网盘/直播平台的 PCDN/MCDN 调度与 P2P 域名，回落官方 CDN 并避免后台偷跑上传。
   - RULE-SET,pcdn-domain,REJECT
   - RULE-SET,pcdn-classical,REJECT
+  # B 站客户端裸 IP :8000/:4480 与 bilivideo 非标端口 PCDN 代理精准拦截（不全局封 8000，避免误伤常规服务）
+  - 'AND,((DST-PORT,8000/4480),(OR,((DOMAIN-SUFFIX,bilivideo.com),(DOMAIN-SUFFIX,bilivideo.cn),(PROCESS-NAME-REGEX,(?i)(?:bilibili|danmaku\.bili))))),REJECT'
+  - 'AND,((DST-PORT,4480),(NOT,((DOMAIN-REGEX,.))),(GEOIP,CN,no-resolve)),REJECT'
 
   # DeepSeek 走代理，优先于国内域名与 IP 直连规则。
   - DOMAIN-SUFFIX,deepseek.com,PROXY
