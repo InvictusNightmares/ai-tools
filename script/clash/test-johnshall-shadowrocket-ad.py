@@ -22,11 +22,15 @@ class ProviderUpdateTests(unittest.TestCase):
         shutil.copyfile(UPDATER, self.script)
         self.domain_target = self.root / "config/clash/rule-providers/johnshall-shadowrocket-ad-domain.txt"
         self.ip_target = self.root / "config/clash/rule-providers/johnshall-shadowrocket-ad-ip.txt"
+        self.sr_domain_target = self.root / "config/shadowrocket/rule-providers/johnshall-ad-domain.list"
         self.domain_target.parent.mkdir(parents=True)
+        self.sr_domain_target.parent.mkdir(parents=True)
         self.previous_domain = b"# Last successful domain provider\n+.previous.example\n"
         self.previous_ip = b"# Last successful ip provider\n192.0.2.1/32\n"
+        self.previous_sr_domain = b"# Last successful sr domain provider\n.previous.example\n"
         self.domain_target.write_bytes(self.previous_domain)
         self.ip_target.write_bytes(self.previous_ip)
+        self.sr_domain_target.write_bytes(self.previous_sr_domain)
         self.source = self.root / "sr_ad_only.conf"
 
     def write_source(self, domains, ips, duplicates=0, extra=""):
@@ -60,6 +64,7 @@ class ProviderUpdateTests(unittest.TestCase):
         self.assertIn(message, result.stderr)
         self.assertEqual(self.domain_target.read_bytes(), self.previous_domain)
         self.assertEqual(self.ip_target.read_bytes(), self.previous_ip)
+        self.assertEqual(self.sr_domain_target.read_bytes(), self.previous_sr_domain)
 
     def test_october_27_counts_publish_and_check_without_overwriting(self):
         # Real upstream counts: 49,956 raw domains + 128 IPs, 29 duplicates.
@@ -69,19 +74,25 @@ class ProviderUpdateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         domain_provider = self.domain_target.read_text()
         ip_provider = self.ip_target.read_text()
+        sr_domain_provider = self.sr_domain_target.read_text()
         domain_rules = [line for line in domain_provider.splitlines() if line and not line.startswith("#")]
         ip_rules = [line for line in ip_provider.splitlines() if line and not line.startswith("#")]
+        sr_domain_rules = [line for line in sr_domain_provider.splitlines() if line and not line.startswith("#")]
         self.assertEqual(len(domain_rules), 49927)
+        self.assertEqual(len(sr_domain_rules), 49927)
         self.assertEqual(len(set(domain_rules)), len(domain_rules))
         self.assertEqual(len(ip_rules), 128)
         self.assertEqual(len(set(ip_rules)), len(ip_rules))
         self.assertEqual(domain_rules[0], "+.ad-00000.fixture.example")
         self.assertEqual(domain_rules[-1], "+.ad-49926.fixture.example")
+        self.assertEqual(sr_domain_rules[0], ".ad-00000.fixture.example")
+        self.assertEqual(sr_domain_rules[-1], ".ad-49926.fixture.example")
         self.assertEqual(ip_rules[0], "192.0.2.0/32")
         self.assertEqual(ip_rules[-1], "192.0.2.127/32")
         self.assertIn(f"# Source commit: {SOURCE_COMMIT}\n", domain_provider)
         self.assertIn(f"# Source commit: {SOURCE_COMMIT}\n", ip_provider)
-        for text in (domain_provider, ip_provider):
+        self.assertIn(f"# Source commit: {SOURCE_COMMIT}\n", sr_domain_provider)
+        for text in (domain_provider, ip_provider, sr_domain_provider):
             self.assertNotIn(",Reject", text)
             self.assertNotIn("DOMAIN-SUFFIX,", text)
             self.assertNotIn("IP-CIDR,", text)
@@ -89,8 +100,15 @@ class ProviderUpdateTests(unittest.TestCase):
         self.assertEqual(checked.returncode, 0, checked.stderr)
         self.assertEqual(self.domain_target.read_text(), domain_provider)
         self.assertEqual(self.ip_target.read_text(), ip_provider)
+        self.assertEqual(self.sr_domain_target.read_text(), sr_domain_provider)
 
-        # Removing or changing either provider makes --check fail.
+        # Removing or changing any provider makes --check fail.
+        self.sr_domain_target.write_bytes(self.previous_sr_domain)
+        stale_sr = self.run_updater("--check")
+        self.assertNotEqual(stale_sr.returncode, 0)
+        self.assertIn("Providers are stale", stale_sr.stderr)
+        self.sr_domain_target.write_text(sr_domain_provider)
+
         self.ip_target.write_bytes(self.previous_ip)
         stale = self.run_updater("--check")
         self.assertNotEqual(stale.returncode, 0)

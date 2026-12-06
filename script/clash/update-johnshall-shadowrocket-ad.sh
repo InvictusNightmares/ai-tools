@@ -10,6 +10,7 @@ source_branch="release"
 source_name="sr_ad_only.conf"
 domain_target_file="${repo_root}/config/clash/rule-providers/johnshall-shadowrocket-ad-domain.txt"
 ip_target_file="${repo_root}/config/clash/rule-providers/johnshall-shadowrocket-ad-ip.txt"
+sr_domain_target_file="${repo_root}/config/shadowrocket/rule-providers/johnshall-ad-domain.list"
 
 mode="update"
 source_file=""
@@ -30,6 +31,7 @@ Options:
 Without --check, the script updates only:
   config/clash/rule-providers/johnshall-shadowrocket-ad-domain.txt
   config/clash/rule-providers/johnshall-shadowrocket-ad-ip.txt
+  config/shadowrocket/rule-providers/johnshall-ad-domain.list
 EOF
 }
 
@@ -76,9 +78,11 @@ trap 'rm -rf "${update_tmp_dir}"' EXIT INT TERM
 
 downloaded_source="${update_tmp_dir}/${source_name}"
 domain_payload_file="${update_tmp_dir}/domain-payload.txt"
+sr_domain_payload_file="${update_tmp_dir}/sr-domain-payload.txt"
 ip_payload_file="${update_tmp_dir}/ip-payload.txt"
 stats_file="${update_tmp_dir}/stats.txt"
 generated_domain_file="${update_tmp_dir}/johnshall-shadowrocket-ad-domain.txt"
+generated_sr_domain_file="${update_tmp_dir}/johnshall-ad-domain.list"
 generated_ip_file="${update_tmp_dir}/johnshall-shadowrocket-ad-ip.txt"
 
 if [[ -n "${source_file}" ]]; then
@@ -104,7 +108,7 @@ if (( source_bytes < 1000000 || source_bytes > 5000000 )); then
   exit 1
 fi
 
-awk -F',' -v domain_payload_file="${domain_payload_file}" -v ip_payload_file="${ip_payload_file}" -v stats_file="${stats_file}" '
+awk -F',' -v domain_payload_file="${domain_payload_file}" -v sr_domain_payload_file="${sr_domain_payload_file}" -v ip_payload_file="${ip_payload_file}" -v stats_file="${stats_file}" '
   /^[[:space:]]*($|#|\[)/ { next }
   {
     sub(/\r$/, "", $3)
@@ -126,6 +130,7 @@ awk -F',' -v domain_payload_file="${domain_payload_file}" -v ip_payload_file="${
     if (!seen[key]++) {
       if ($1 == "DOMAIN-SUFFIX") {
         print "+." $2 > domain_payload_file
+        print "." $2 > sr_domain_payload_file
       } else {
         print $2 > ip_payload_file
       }
@@ -175,6 +180,19 @@ fi
 } > "${generated_domain_file}"
 
 {
+  printf '%s\n' "# Johnshall Shadowrocket ad domain rules for Shadowrocket DOMAIN-SET."
+  printf '# Source: https://github.com/%s/blob/%s/%s\n' "${source_repo}" "${source_commit}" "${source_name}"
+  printf '# Source commit: %s\n' "${source_commit}"
+  printf '# Source SHA-256: %s\n' "${source_sha256}"
+  printf '%s\n' "# Transform: extracted DOMAIN-SUFFIX entries as .domain for Shadowrocket DOMAIN-SET; removed exact duplicates; preserved rule order."
+  printf '# Effective rules: %s domains (from %s total effective rules; %s exact duplicates removed).\n' \
+    "${unique_domain_count}" "${unique_count}" "${duplicate_count}"
+  printf '%s\n' "# License: CC BY-SA 4.0, same as the source (https://creativecommons.org/licenses/by-sa/4.0/)."
+  printf '\n'
+  cat "${sr_domain_payload_file}"
+} > "${generated_sr_domain_file}"
+
+{
   printf '%s\n' "# Johnshall Shadowrocket ad IP-CIDR rules converted for Mihomo ipcidr rule-provider."
   printf '# Source: https://github.com/%s/blob/%s/%s\n' "${source_repo}" "${source_commit}" "${source_name}"
   printf '# Source commit: %s\n' "${source_commit}"
@@ -187,9 +205,10 @@ fi
   cat "${ip_payload_file}"
 } > "${generated_ip_file}"
 
-if [[ -f "${domain_target_file}" && -f "${ip_target_file}" ]] \
+if [[ -f "${domain_target_file}" && -f "${ip_target_file}" && -f "${sr_domain_target_file}" ]] \
   && cmp -s "${generated_domain_file}" "${domain_target_file}" \
-  && cmp -s "${generated_ip_file}" "${ip_target_file}"; then
+  && cmp -s "${generated_ip_file}" "${ip_target_file}" \
+  && cmp -s "${generated_sr_domain_file}" "${sr_domain_target_file}"; then
   printf 'Providers are current: %s rules (%s domain + %s ip) from %s\n' \
     "${unique_count}" "${unique_domain_count}" "${unique_ip_count}" "${source_commit}"
   exit 0
@@ -201,8 +220,9 @@ if [[ "${mode}" == "check" ]]; then
   exit 1
 fi
 
-mkdir -p "$(dirname "${domain_target_file}")"
+mkdir -p "$(dirname "${domain_target_file}")" "$(dirname "${sr_domain_target_file}")"
 cp "${generated_domain_file}" "${domain_target_file}"
 cp "${generated_ip_file}" "${ip_target_file}"
+cp "${generated_sr_domain_file}" "${sr_domain_target_file}"
 printf 'Updated providers: %s rules (%s domain + %s ip) from %s\n' \
   "${unique_count}" "${unique_domain_count}" "${unique_ip_count}" "${source_commit}"

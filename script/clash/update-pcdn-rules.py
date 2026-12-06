@@ -16,6 +16,8 @@ import urllib.request
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DOMAIN_TARGET = REPO_ROOT / "config/clash/rule-providers/pcdn-domain.txt"
 CLASSICAL_TARGET = REPO_ROOT / "config/clash/rule-providers/pcdn-classical.txt"
+SR_DOMAIN_TARGET = REPO_ROOT / "config/shadowrocket/rule-providers/pcdn-domain.list"
+SR_WILDCARD_TARGET = REPO_ROOT / "config/shadowrocket/rule-providers/pcdn-wildcard.list"
 
 DOMAIN_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
@@ -280,6 +282,35 @@ def consolidate(
     return pruned_domains, kept_regexes, dropped_redundant
 
 
+def regex_to_shadowrocket_wildcards(pattern: str) -> list[str]:
+    """Translate our validated RE2 PCDN regexes into Shadowrocket DOMAIN-WILDCARD patterns."""
+    # Expand explicit small literal alternations like (video|live) before stripping anchors.
+    alt = re.search(r"\(([a-z0-9-]+(?:\|[a-z0-9-]+)+)\)", pattern)
+    if alt:
+        expanded: list[str] = []
+        for choice in alt.group(1).split("|"):
+            variant = pattern[:alt.start()] + choice + pattern[alt.end():]
+            expanded.extend(regex_to_shadowrocket_wildcards(variant))
+        return expanded
+
+    s = pattern
+    if s.startswith("^"):
+        s = s[1:]
+    if s.endswith("$"):
+        s = s[:-1]
+    if s.startswith("(?:[^.]+\\.)*"):
+        s = "*" + s[len("(?:[^.]+\\.)*"):]
+    elif not s.startswith(("*", "(.+)", ".*")):
+        s = "*" + s
+    # Replace regex wildcard expressions with Shadowrocket '*' wildcards.
+    s = re.sub(r"\(\.\+\)|\.\*|\(\[0-9\\-]+\+\)|\[0-9\\-]+\+", "*", s)
+    s = s.replace("\\.", ".").replace("\\-", "-")
+    s = re.sub(r"\*+", "*", s).lower()
+    if any(ch in s for ch in ("(", ")", "[", "]", "\\", "|", "^", "$", "+")) or "." not in s:
+        raise ValueError(f"could not translate regex to Shadowrocket DOMAIN-WILDCARD: {pattern!r} -> {s!r}")
+    return [s]
+
+
 def resolve_commit(repo: str, branch: str) -> str:
     out = subprocess.check_output(
         ["git", "ls-remote", "--exit-code", f"https://github.com/{repo}.git", f"refs/heads/{branch}"],
@@ -346,6 +377,8 @@ def run(argv: list[str] | None = None) -> int:
     parser.add_argument("--source-commit", action="append", default=[], help="pin upstream commit as <key>=<40-char-sha> (required with --source-dir)")
     parser.add_argument("--domain-target", type=Path, default=DOMAIN_TARGET, help=argparse.SUPPRESS)
     parser.add_argument("--classical-target", type=Path, default=CLASSICAL_TARGET, help=argparse.SUPPRESS)
+    parser.add_argument("--sr-domain-target", type=Path, default=SR_DOMAIN_TARGET, help=argparse.SUPPRESS)
+    parser.add_argument("--sr-wildcard-target", type=Path, default=SR_WILDCARD_TARGET, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
     commit_overrides = parse_commit_overrides(args.source_commit)
@@ -380,6 +413,13 @@ def run(argv: list[str] | None = None) -> int:
     if len(regexes) < 5 or len(regexes) > 200:
         raise RuntimeError(f"unexpected PCDN regex count: {len(regexes)}")
 
+    sr_wildcards: list[str] = []
+    for regex in regexes:
+        for wc in regex_to_shadowrocket_wildcards(regex):
+            if wc not in sr_wildcards:
+                sr_wildcards.append(wc)
+    sr_wildcards.sort()
+
     domain_content = render_provider(
         title="PCDN domain blocklist for Mihomo domain rule-provider.",
         transform_note="merged permissive upstream PCDN domain rules as +.domain, pruned redundant subdomains, enforced broad-domain guardrails.",
@@ -396,26 +436,44 @@ def run(argv: list[str] | None = None) -> int:
         total_domains=len(domains),
         total_regexes=len(regexes),
     )
+    sr_domain_content = render_provider(
+        title="PCDN domain blocklist for Shadowrocket DOMAIN-SET.",
+        transform_note="merged permissive upstream PCDN domain rules as .domain entries for Shadowrocket O(1) DOMAIN-SET.",
+        metadata=metadata,
+        payload_lines=[f".{d}" for d in domains],
+        total_domains=len(domains),
+        total_regexes=len(sr_wildcards),
+    )
+    sr_wildcard_content = render_provider(
+        title="PCDN wildcard blocklist for Shadowrocket RULE-SET.",
+        transform_note="translated non-redundant PCDN dynamic patterns into native Shadowrocket DOMAIN-WILDCARD rules.",
+        metadata=metadata,
+        payload_lines=[f"DOMAIN-WILDCARD,{w}" for w in sr_wildcards],
+        total_domains=len(domains),
+        total_regexes=len(sr_wildcards),
+    )
 
-    current_domain = args.domain_target.read_text(encoding="utf-8") if args.domain_target.exists() else None
-    current_classical = args.classical_target.read_text(encoding="utf-8") if args.classical_target.exists() else None
-
-    if current_domain == domain_content and current_classical == classical_content:
-        print(f"PCDN providers are current: {len(domains)} domains + {len(regexes)} regexes ({dropped} redundant/duplicate entries pruned)")
+    targets = [
+        (args.domain_target, domain_content),
+        (args.classical_target, classical_content),
+        (args.sr_domain_target, sr_domain_content),
+        (args.sr_wildcard_target, sr_wildcard_content),
+    ]
+    if all(path.exists() and path.read_text(encoding="utf-8") == content for path, content in targets):
+        print(f"PCDN providers are current: {len(domains)} domains + {len(regexes)} regexes / {len(sr_wildcards)} wildcards ({dropped} redundant/duplicate entries pruned)")
         return 0
 
     if args.check:
         print(
-            f"PCDN providers are stale: expected {len(domains)} domains + {len(regexes)} regexes",
+            f"PCDN providers are stale: expected {len(domains)} domains + {len(regexes)} regexes / {len(sr_wildcards)} wildcards",
             file=sys.stderr,
         )
         return 1
 
-    args.domain_target.parent.mkdir(parents=True, exist_ok=True)
-    args.classical_target.parent.mkdir(parents=True, exist_ok=True)
-    args.domain_target.write_text(domain_content, encoding="utf-8")
-    args.classical_target.write_text(classical_content, encoding="utf-8")
-    print(f"Updated PCDN providers: {len(domains)} domains + {len(regexes)} regexes ({dropped} redundant/duplicate entries pruned)")
+    for path, content in targets:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    print(f"Updated PCDN providers: {len(domains)} domains + {len(regexes)} regexes / {len(sr_wildcards)} wildcards ({dropped} redundant/duplicate entries pruned)")
     return 0
 
 

@@ -75,10 +75,14 @@ class PcdnRulesUpdaterTests(unittest.TestCase):
             self.write_fixtures(root)
             domain_out = root / "pcdn-domain.txt"
             classical_out = root / "pcdn-classical.txt"
+            sr_domain_out = root / "sr-pcdn-domain.list"
+            sr_wildcard_out = root / "sr-pcdn-wildcard.list"
             argv = [
                 "--source-dir", str(root),
                 "--domain-target", str(domain_out),
                 "--classical-target", str(classical_out),
+                "--sr-domain-target", str(sr_domain_out),
+                "--sr-wildcard-target", str(sr_wildcard_out),
             ]
             for s in SHAS:
                 argv.extend(["--source-commit", s])
@@ -88,6 +92,8 @@ class PcdnRulesUpdaterTests(unittest.TestCase):
 
             domains = [l for l in domain_out.read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")]
             classical = [l for l in classical_out.read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")]
+            sr_domains = [l for l in sr_domain_out.read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")]
+            sr_wildcards = [l for l in sr_wildcard_out.read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")]
 
             # Core domains included; Cats-Team HTTPDNS & ads must NEVER bleed in.
             self.assertIn("+.mcdn.bilivideo.cn", domains)
@@ -109,6 +115,14 @@ class PcdnRulesUpdaterTests(unittest.TestCase):
             self.assertTrue(any("live)-voip\\.com" in r for r in classical))
             self.assertTrue(all(r.startswith("DOMAIN-REGEX,") for r in classical))
 
+            # Shadowrocket outputs match DOMAIN-SET (.domain) and DOMAIN-WILDCARD syntax.
+            self.assertIn(".mcdn.bilivideo.cn", sr_domains)
+            self.assertEqual(len(sr_domains), len(domains))
+            self.assertTrue(all(w.startswith("DOMAIN-WILDCARD,") for w in sr_wildcards))
+            self.assertIn("DOMAIN-WILDCARD,*-p2p-pull.live-voip.com", sr_wildcards)
+            self.assertIn("DOMAIN-WILDCARD,*-p2p-pull.video-voip.com", sr_wildcards)
+            self.assertIn("DOMAIN-WILDCARD,*-pcdn-*.biliapi.net", sr_wildcards)
+
     def test_rejects_broad_root_domains(self):
         for bad in ("qq.com", "bilivideo.cn", "apple.com", "smtcdns.net", "douyucdn.cn"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
@@ -128,13 +142,19 @@ class PcdnRulesUpdaterTests(unittest.TestCase):
             self.write_fixtures(root)
             domain_out = root / "pcdn-domain.txt"
             classical_out = root / "pcdn-classical.txt"
+            sr_domain_out = root / "sr-pcdn-domain.list"
+            sr_wildcard_out = root / "sr-pcdn-wildcard.list"
             domain_out.write_text("# stale\n", encoding="utf-8")
             classical_out.write_text("# stale\n", encoding="utf-8")
+            sr_domain_out.write_text("# stale\n", encoding="utf-8")
+            sr_wildcard_out.write_text("# stale\n", encoding="utf-8")
             argv = [
                 "--check",
                 "--source-dir", str(root),
                 "--domain-target", str(domain_out),
                 "--classical-target", str(classical_out),
+                "--sr-domain-target", str(sr_domain_out),
+                "--sr-wildcard-target", str(sr_wildcard_out),
             ]
             for s in SHAS:
                 argv.extend(["--source-commit", s])

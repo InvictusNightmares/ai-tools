@@ -1,9 +1,9 @@
 # Johnshall Shadowrocket ad IP-CIDR rules converted for Mihomo ipcidr rule-provider.
-# Source: https://github.com/Johnshall/Shadowrocket-ADBlock-Rules-Forever/blob/f0685b0755308187e315f1cb32875df87c5229bb/sr_ad_only.conf
-# Source commit: f0685b0755308187e315f1cb32875df87c5229bb
-# Source SHA-256: d291bb13e6084f0b5e897bab0edaa297f5020c533dd2ef8e5c1f4172e6cddec1
+# Source: https://github.com/Johnshall/Shadowrocket-ADBlock-Rules-Forever/blob/a8ef9ac089cecdfb38392fb25068b77605587480/sr_ad_only.conf
+# Source commit: a8ef9ac089cecdfb38392fb25068b77605587480
+# Source SHA-256: 4613b55f6867a4ad41eaaf072770325ac362c9db80f1adcd681394c5b9f36db7
 # Transform: extracted IP-CIDR entries; removed Shadowrocket section/comments, Reject policy, and exact duplicates; preserved rule order.
-# Effective rules: 128 IP-CIDRs (from 55906 total effective rules; 29 exact duplicates removed).
+# Effective rules: 128 IP-CIDRs (from 56270 total effective rules; 29 exact duplicates removed).
 # License: CC BY-SA 4.0, same as the source (https://creativecommons.org/licenses/by-sa/4.0/).
 
 101.227.14.80/29
