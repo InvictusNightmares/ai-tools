@@ -1,0 +1,29 @@
+services:
+  front-api:
+    image: {{NGINX_IMAGE}}
+    container_name: team-gw-front-api
+    restart: unless-stopped
+    network_mode: bridge
+    mem_limit: 256m
+    cpus: 2.0
+    pids_limit: 128
+    environment:
+      NGINX_ENTRYPOINT_WORKER_PROCESSES_AUTOTUNE: "1"
+    ports:
+      - "{{API_LISTEN_HOST}}:{{API_PORT}}:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./conf.d:/etc/nginx/conf.d:ro
+      - ./routes.d:/etc/nginx/routes.d:ro
+      - ../teams:/etc/nginx/teams:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:18082/healthz | grep -q ok"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

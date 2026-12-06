@@ -1,0 +1,20 @@
+# Generated runtime artifacts, credentials, certificates, and backups
+*.tar.gz
+*.zip
+*.dump
+*.sql
+.env
+.env.*
+credentials*.txt
+state.json
+ca-private/
+tls/
+public-tls/
+handoffs/
+backups/
+data/
+postgres_data/
+redis_data/
+__pycache__/
+*.pyc
+.pytest_cache/

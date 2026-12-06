@@ -1,0 +1,7 @@
+# Managed by front_proxy.py -- keepalive upstream pool for team: {{TEAM}}
+upstream team_upstream_{{TEAM_UNDERSCORE}} {
+    server {{UPSTREAM_HOST}}:{{UPSTREAM_PORT}} max_fails=0;
+    keepalive 64;
+    keepalive_timeout 55s;
+    keepalive_requests 1000;
+}

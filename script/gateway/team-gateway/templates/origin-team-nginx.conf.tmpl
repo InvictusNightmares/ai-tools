@@ -1,0 +1,53 @@
+# Managed by origin_host.py -- isolated SNI + CN-pinned mTLS route for team: {{TEAM}}
+server {
+    listen 8443 ssl;
+    listen 8444 ssl proxy_protocol;
+    server_name {{SNI_NAME}};
+
+    set_real_ip_from 172.16.0.0/12;
+    set_real_ip_from 10.0.0.0/8;
+    set_real_ip_from 192.168.0.0/16;
+    real_ip_header proxy_protocol;
+
+    ssl_certificate /etc/nginx/tls/teams/{{TEAM}}/server.crt;
+    ssl_certificate_key /etc/nginx/tls/teams/{{TEAM}}/server.key;
+    ssl_client_certificate /etc/nginx/tls/ca.crt;
+    ssl_verify_client on;
+    ssl_verify_depth 2;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers on;
+    ssl_session_cache shared:team_gw_tls:10m;
+    ssl_session_timeout 1d;
+    keepalive_timeout 75s;
+    keepalive_requests 2000;
+
+    error_page 497 =400 @reject_http_{{TEAM_UNDERSCORE}};
+    location @reject_http_{{TEAM_UNDERSCORE}} {
+        default_type text/plain;
+        return 400 "HTTPS with mTLS required\n";
+    }
+
+    if ($ssl_client_s_dn !~* "CN={{CLIENT_CN}}(,|$)") {
+        return 403;
+    }
+
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    client_max_body_size 200m;
+
+    location / {
+        set $upstream_{{TEAM_UNDERSCORE}} "http://sub2api-{{TEAM}}:8080";
+        proxy_pass $upstream_{{TEAM_UNDERSCORE}};
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_connect_timeout 30s;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+    }
+}

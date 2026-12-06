@@ -1,0 +1,695 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI 预算下放与组长自治网关方案（月封顶 5 万）· 2026-12-03</title>
+  <style>
+    :root {
+      --bg: #f6f5f1;
+      --surface: #ffffff;
+      --surface-subtle: #f1f0eb;
+      --border: #e2e0d8;
+      --border-strong: #cfccc2;
+      --ink: #14181f;
+      --ink-secondary: #47505e;
+      --ink-muted: #6e7787;
+      --accent: #0f766e;
+      --accent-soft: #ecfdf5;
+      --accent-border: #99f6e4;
+      --accent-ink: #115e59;
+      --warn: #b45309;
+      --warn-soft: #fffbeb;
+      --info: #1d4ed8;
+      --info-soft: #eff6ff;
+      --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+      --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+      --scale: 1;
+      --radius: 12px;
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 6px 20px rgba(15, 23, 42, 0.04);
+    }
+
+    body[data-scale="lg"] { --scale: 1.12; }
+    body[data-scale="xl"] { --scale: 1.24; }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: calc(15px * var(--scale));
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(255, 255, 255, 0.94);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .brand { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+    .brand-title { font-size: 17px; font-weight: 700; letter-spacing: -0.01em; }
+    .brand-meta { font-size: 13px; color: var(--ink-muted); }
+
+    .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+    .seg {
+      display: inline-flex;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 3px;
+      gap: 2px;
+    }
+
+    .seg button, .btn {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--ink-secondary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 500;
+      padding: 6px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 0.15s, color 0.15s;
+      white-space: nowrap;
+    }
+
+    .seg button.active {
+      background: var(--surface);
+      color: var(--ink);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+    }
+
+    .btn { background: var(--surface); border: 1px solid var(--border-strong); color: var(--ink); }
+    .btn:hover { background: var(--surface-subtle); }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn-primary:hover { background: var(--accent-ink); }
+
+    .nav-tabs {
+      max-width: 1480px;
+      margin: 18px auto 0;
+      padding: 0 28px;
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .tab-list { display: flex; gap: 8px; flex-wrap: wrap; }
+
+    .tab-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink-secondary);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      font-weight: 500;
+      padding: 9px 16px;
+      border-radius: 9px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .tab-btn:hover { border-color: var(--border-strong); color: var(--ink); }
+    .tab-btn.active { background: var(--ink); border-color: var(--ink); color: #fff; font-weight: 600; }
+    .kbd-hint { font-size: 13px; color: var(--ink-muted); }
+
+    .container { max-width: 1480px; margin: 18px auto 64px; padding: 0 28px; }
+
+    .slide {
+      display: none;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 30px 34px;
+      margin-bottom: 24px;
+    }
+    .slide.active { display: block; }
+    body[data-mode="all"] .slide { display: block; }
+    body[data-mode="all"] .nav-tabs { display: none; }
+
+    .slide-header { padding-bottom: 16px; margin-bottom: 20px; border-bottom: 1px solid var(--border); }
+    .slide-kicker { font-size: calc(12px * var(--scale)); font-weight: 700; letter-spacing: 0.08em; color: var(--accent); margin-bottom: 5px; }
+    .slide-title { margin: 0; font-size: calc(24px * var(--scale)); font-weight: 700; letter-spacing: -0.02em; line-height: 1.25; }
+    .slide-sub { margin: 6px 0 0; font-size: calc(14px * var(--scale)); color: var(--ink-secondary); }
+
+    .assumptions {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin-bottom: 18px;
+      font-size: calc(13.5px * var(--scale));
+    }
+    .assumption-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .assumption-label { color: var(--ink-secondary); font-weight: 600; }
+
+    .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }
+    .kpi { border: 1px solid var(--border); background: var(--bg); border-radius: 10px; padding: 14px 18px; }
+    .kpi.highlight { background: var(--accent-soft); border-color: var(--accent-border); }
+    .kpi-label { font-size: calc(12.5px * var(--scale)); color: var(--ink-secondary); margin-bottom: 5px; }
+    .kpi-val { font-size: calc(24px * var(--scale)); font-weight: 800; font-family: var(--font-mono); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1.15; }
+    .kpi.highlight .kpi-val { color: var(--accent-ink); }
+    .kpi-sub { font-size: calc(12px * var(--scale)); color: var(--ink-muted); margin-top: 5px; }
+
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }
+    table { width: 100%; border-collapse: collapse; font-size: calc(14px * var(--scale)); background: var(--surface); }
+    th, td { padding: calc(10px * var(--scale)) calc(13px * var(--scale)); text-align: left; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    thead th { background: var(--surface-subtle); font-weight: 700; font-size: calc(13px * var(--scale)); border-bottom: 2px solid var(--border-strong); }
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover td { background: rgba(15, 23, 42, 0.018); }
+
+    .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+    .subline { display: block; font-size: calc(12px * var(--scale)); color: var(--ink-muted); font-weight: 400; margin-top: 2px; }
+
+    .col-rec { background: var(--accent-soft) !important; border-left: 2px solid var(--accent-border); border-right: 2px solid var(--accent-border); }
+    thead th.col-rec { background: #d1fae5 !important; color: var(--accent-ink); border-top: 3px solid var(--accent); }
+
+    tr.row-total td { background: #f8fafc; font-weight: 700; border-top: 2px solid var(--border-strong); }
+    tr.row-total td.col-rec { background: #d1fae5 !important; color: var(--accent-ink); }
+
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: calc(11px * var(--scale)); font-weight: 700; vertical-align: middle; }
+    .badge-rec { background: var(--accent); color: #fff; }
+
+    .two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 18px; }
+    .three-col { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 18px; }
+
+    .panel { border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; background: var(--bg); }
+    .panel h3 { margin: 0 0 10px; font-size: calc(15.5px * var(--scale)); font-weight: 700; }
+    .panel ul { margin: 0; padding-left: 18px; color: var(--ink-secondary); }
+    .panel li { margin-bottom: 6px; }
+    .panel li:last-child { margin-bottom: 0; }
+    .panel-ok { background: var(--accent-soft); border-color: var(--accent-border); }
+    .panel-ok h3 { color: var(--accent-ink); }
+    .panel-info { background: var(--info-soft); border-color: #bfdbfe; }
+    .panel-info h3 { color: var(--info); }
+
+    .takeaway {
+      margin-top: 16px;
+      padding: 13px 18px;
+      border-left: 4px solid var(--accent);
+      background: var(--accent-soft);
+      border-radius: 0 8px 8px 0;
+      color: var(--accent-ink);
+      font-weight: 500;
+    }
+
+    .slide-footer { display: flex; justify-content: space-between; align-items: center; margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--border); }
+    body[data-mode="all"] .slide-footer { display: none; }
+
+    @media (max-width: 960px) {
+      .kpi-grid, .two-col, .three-col { grid-template-columns: 1fr; }
+      .slide { padding: 18px 16px; }
+    }
+
+    @media print {
+      .topbar, .nav-tabs, .slide-footer, .assumptions { display: none !important; }
+      body { background: #fff; font-size: 12.5px; }
+      .container { max-width: none; margin: 0; padding: 0; }
+      .slide { display: block !important; box-shadow: none; border: none; padding: 10px 0; page-break-after: always; }
+      .slide:last-child { page-break-after: auto; }
+    }
+  </style>
+</head>
+<body data-mode="slides" data-scale="lg">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-title">AI 预算下放与组长自治网关方案</span>
+      <span class="brand-meta">2026-12-03 · 仅 Claude / GPT / Gemini / DeepSeek API · 月封顶 ¥50,000（不含机器费）· 1 美元 = 6.8 元</span>
+    </div>
+    <div class="controls">
+      <div class="seg" role="group" aria-label="显示模式">
+        <button id="modeSlides" class="active" onclick="setMode('slides')">逐页演讲</button>
+        <button id="modeAll" onclick="setMode('all')">全页一览</button>
+      </div>
+      <div class="seg" role="group" aria-label="字号调节">
+        <button id="scaleMd" onclick="setScale('md')">标准</button>
+        <button id="scaleLg" class="active" onclick="setScale('lg')">演讲大字</button>
+        <button id="scaleXl" onclick="setScale('xl')">投屏超大</button>
+      </div>
+      <button class="btn" onclick="toggleFullscreen()">全屏</button>
+      <button class="btn btn-primary" onclick="window.print()">打印 / 存 PDF</button>
+    </div>
+  </header>
+
+  <nav class="nav-tabs">
+    <div class="tab-list">
+      <button class="tab-btn active" data-slide="0" onclick="goSlide(0)">1. 买几个 $20 档与剩余分配</button>
+      <button class="tab-btn" data-slide="1" onclick="goSlide(1)">2. DACS 自治架构与四家价目</button>
+      <button class="tab-btn" data-slide="2" onclick="goSlide(2)">3. 报销细则与 3 周退场</button>
+    </div>
+    <span class="kbd-hint">支持键盘 ← / → 快速翻页</span>
+  </nav>
+
+  <main class="container">
+    <!-- SLIDE 1 -->
+    <section class="slide active" id="slide-0">
+      <div class="slide-header">
+        <div>
+          <div class="slide-kicker">核心分配总览（Claude / GPT / Gemini 均 $20 = ¥136 · 余钱走 DeepSeek API · 不含机器费）</div>
+          <h1 class="slide-title">月封顶 ¥50,000：每个方案买几个 Plus/Pro？剩下的钱怎么分配？</h1>
+          <p class="slide-sub">全公司 226 人保底 1 人 1 个 $20 个人档只需 ¥30,736，剩余约 ¥19,000 全额配 $200/$100 旗舰进阶号、第 2 个 $20 档或 DeepSeek API。</p>
+        </div>
+      </div>
+
+      <div class="assumptions">
+        <div class="assumption-group">
+          <span class="assumption-label">分配方案：</span>
+          <div class="seg">
+            <button id="schFlat" onclick="setScheme('flat')">方案一：均分 ¥220</button>
+            <button id="schDev" class="active" onclick="setScheme('dev')">方案二：研发 ¥300 / 非研 ¥180（推荐）</button>
+            <button id="schTech" onclick="setScheme('tech')">方案三：技术 ¥260 / 通用 ¥175</button>
+          </div>
+        </div>
+        <div class="assumption-group">
+          <span class="assumption-label">剩余资金花法：</span>
+          <div class="seg">
+            <button id="buyFlagship" class="active" onclick="setBuy('flagship')">买法 A：1 人 1 个 $20 档 + 剩余配旗舰号 / DeepSeek API</button>
+            <button id="buyMaxPlus" onclick="setBuy('maxplus')">买法 B：个人买满 $20 档（研发双号）+ 剩余充 DeepSeek API</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi highlight">
+          <div class="kpi-label">全公司月封顶总额</div>
+          <div class="kpi-val" id="kpiTotal">¥49,800</div>
+          <div class="kpi-sub" id="kpiTotalSub">严格 ≤ ¥50,000（88% 活跃实报约 ¥43,820）</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">全公司保底买 $20 档总数</div>
+          <div class="kpi-val" id="kpiPlus">226 个</div>
+          <div class="kpi-sub" id="kpiPlusSub">共花 ¥30,736（占预算 61.7%）</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">买完 $20 档后剩余资金</div>
+          <div class="kpi-val" id="kpiRem">¥19,064</div>
+          <div class="kpi-sub" id="kpiRemSub">占总预算 38.3%，全部买订阅/API</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">剩余资金可额外兑换</div>
+          <div class="kpi-val" id="kpiExtra">10 旗舰 + 2 进阶</div>
+          <div class="kpi-sub" id="kpiExtraSub">另余 ¥4,104 DeepSeek API（不扣机器费）</div>
+        </div>
+      </div>
+
+      <div class="table-wrap" style="margin-bottom: 18px;">
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 19%;">三大方案一眼对比</th>
+              <th style="width: 26%;">方案一：全员均分 ¥220<br><span class="subline">总额 ¥49,720 · 最简单</span></th>
+              <th class="col-rec" style="width: 29%;">方案二：研发 ¥300 / 非研 ¥180 <span class="badge badge-rec">推荐</span><br><span class="subline">总额 ¥49,800 · 贴合研发 68% 负载</span></th>
+              <th style="width: 26%;">方案三：技术 ¥260 / 通用 ¥175<br><span class="subline">总额 ¥49,750 · 照顾大数据/嵌入式</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>每人最多买几个 $20 档</strong><span class="subline">GPT/Claude/Gemini = ¥136</span></td>
+              <td>每人 <strong>1 个</strong>（¥136）<span class="subline">全公司 226 个，每人剩 <strong>¥84</strong></span></td>
+              <td class="col-rec"><strong>研发每人 2 个</strong>（¥272，剩 ¥28）<span class="subline"><strong>非研每人 1 个</strong>（¥136，剩 ¥44）</span></td>
+              <td>每人 <strong>1 个</strong>（¥136）<span class="subline">技术剩 <strong>¥124</strong> · 通用剩 <strong>¥39</strong></span></td>
+            </tr>
+            <tr>
+              <td><strong>保底 1 人 1 个后剩余</strong><span class="subline">全员 226 个花 ¥30,736</span></td>
+              <td>全公司剩 <span class="num">¥18,984</span><span class="subline">每人 ¥84</span></td>
+              <td class="col-rec">全公司剩 <span class="num">¥19,064</span><span class="subline">研发池 ¥12,464 + 非研池 ¥6,600</span></td>
+              <td>全公司剩 <span class="num">¥19,014</span><span class="subline">技术池 ¥14,880 + 通用池 ¥4,134</span></td>
+            </tr>
+            <tr>
+              <td><strong>剩下的钱怎么分（自用）</strong></td>
+              <td>每人 ¥84 全充 DeepSeek API</td>
+              <td class="col-rec">研发双号后剩 ¥28 充 DeepSeek API；非研剩 ¥44 充 DeepSeek API</td>
+              <td>技术剩 ¥124 充 DeepSeek API；通用剩 ¥39 充 DeepSeek API</td>
+            </tr>
+            <tr>
+              <td><strong>剩下的钱怎么分（组池）</strong></td>
+              <td><strong>8 个 $200 + 2 个 $100</strong> + ¥6,744 DeepSeek API</td>
+              <td class="col-rec"><strong>10 个 $200 + 2 个 $100</strong> + ¥4,104 DeepSeek API</td>
+              <td><strong>9 个 $200 + 3 个 $100</strong> + ¥4,734 DeepSeek API</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 style="margin: 0 0 10px; font-size: calc(16px * var(--scale));" id="groupTitle">各业务组明细：买几个 $20 档 + 剩余资金精确分配（方案二 · 买法 A）</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>业务组</th>
+              <th>人数</th>
+              <th>本组月预算</th>
+              <th>买几个 $20 档（花多少）</th>
+              <th>买完剩余</th>
+              <th>剩下的钱怎么分配（旗舰/进阶号 + DeepSeek API）</th>
+            </tr>
+          </thead>
+          <tbody id="groupBody"></tbody>
+        </table>
+      </div>
+
+      <div class="takeaway" id="s1Takeaway">
+        一眼看懂：全员先买 226 个 $20 档只需 ¥30,736，按推荐方案二（不含机器费），剩余 ¥19,064 刚好配 10 个 $200 旗舰号 + 2 个 $100 进阶号 + ¥4,104 DeepSeek API。
+      </div>
+
+      <div class="slide-footer">
+        <span class="brand-meta">第 1 / 3 页</span>
+        <button class="btn btn-primary" onclick="goSlide(1)">下一页：DACS 自治架构与四家价目 →</button>
+      </div>
+    </section>
+
+    <!-- SLIDE 2: ARCHITECTURE & PRICING -->
+    <section class="slide" id="slide-1">
+      <div class="slide-header">
+        <div>
+          <div class="slide-kicker">使用方式与 DACS 架构</div>
+          <h1 class="slide-title">不维护公共网关后，DACS 内外怎么用？（仅 Claude / GPT / Gemini / DeepSeek）</h1>
+          <p class="slide-sub">核心原则：想在 DACS 用就接入本组组长网关，不想在 DACS 用就直接个人官方客户端；网关服务器机器费不占 5 万 AI 预算。</p>
+        </div>
+      </div>
+
+      <div class="three-col" style="margin-top: 0;">
+        <div class="panel panel-ok">
+          <h3>路径 A：不在 DACS 用（推荐默认）</h3>
+          <ul>
+            <li><strong>适用人群</strong>：运营、UI、产品、外网开发/个人域办公成员。</li>
+            <li><strong>怎么用</strong>：自己官网买 GPT Plus / Claude Pro / Google AI Pro，装官方 App 或网页直接用，余钱充个人 DeepSeek API。</li>
+            <li><strong>优势</strong>：<strong>零网关维护、零代理延迟、零池化封号风险</strong>，100% 预算全花在模型上。</li>
+          </ul>
+        </div>
+        <div class="panel panel-info">
+          <h3>路径 B1：DACS 内用个人独享号</h3>
+          <ul>
+            <li><strong>适用人群</strong>：偶尔需在 DACS 内用 AI、习惯自己买 $20 个人档的成员。</li>
+            <li><strong>怎么用</strong>：把个人 GPT / Claude / Gemini 订阅或 DeepSeek Key 接入<strong>本组组长的 Sub2API</strong>，组长给其建「单人专属分组」。</li>
+            <li><strong>优势</strong>：只调度自己的号，<strong>不和别人抢额度、也不触发多人共享风控</strong>。</li>
+          </ul>
+        </div>
+        <div class="panel">
+          <h3>路径 B2：DACS 内组池共享旗舰号</h3>
+          <ul>
+            <li><strong>适用人群</strong>：强依赖 DACS 且重度写代码的研发/测试/大数据小组。</li>
+            <li><strong>怎么用</strong>：组长拿本组剩余资金采购 <strong>$200 旗舰号（¥1,360）/ $100 进阶号（¥680）+ DeepSeek API</strong> 挂进本组 Sub2API 共享。</li>
+            <li><strong>口径</strong>：网关机器走常规 IT/云资源预算，<strong>不扣这 5 万 AI 订阅池</strong>。</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="panel">
+          <h3>四家价目速查（1 美元 = 6.8 元，三家档位完全对齐）</h3>
+          <div class="table-wrap" style="margin-top: 8px;">
+            <table>
+              <thead>
+                <tr><th>档位</th><th>×6.8</th><th>OpenAI GPT</th><th>Anthropic Claude</th><th>Google Gemini</th></tr>
+              </thead>
+              <tbody>
+                <tr><td class="num">$20</td><td class="num"><strong>¥136</strong></td><td>ChatGPT Plus</td><td>Claude Pro</td><td>Google AI Pro</td></tr>
+                <tr><td class="num">$100</td><td class="num">¥680</td><td>ChatGPT Pro100</td><td>Claude Max 5x</td><td>Google AI Ultra 5x</td></tr>
+                <tr><td class="num">$200</td><td class="num"><strong>¥1,360</strong></td><td>ChatGPT Pro200</td><td>Claude Max 20x</td><td>Google AI Ultra 20x（送 $100 API）</td></tr>
+                <tr><td class="num">按量</td><td class="num">余额</td><td colspan="3"><strong>DeepSeek 官方 API</strong>（消化每人/每组买完订阅后的全部余钱）</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="panel">
+          <h3>组长自治网关 3 个必做配套（防踩坑）</h3>
+          <ul>
+            <li><strong>1. 你只交付一次标准模板，不背日常运维</strong>：交付脱敏 <code>Sub2API Docker Compose</code> + 支持 <code>--dacs-url</code> 的客户端配置脚本，组长 10 分钟自助起服。</li>
+            <li><strong>2. 提前打通 DACS 白名单（最关键）</strong>：需进 DACS 的组长汇总网关入口 IP/域名一次性找 IT 加白名单；若只放行内网固定转发机，则只分配纯四层端口映射，不碰业务配置。</li>
+            <li><strong>3. 小团队可搭伙，不必人人建服</strong>：架构（4 人）、运维（2 人）、UI（6 人）如需进 DACS，可直接挂靠相邻研发组长网关的「单人专属分组」。</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="slide-footer">
+        <button class="btn" onclick="goSlide(0)">← 上一页</button>
+        <span class="brand-meta">第 2 / 3 页</span>
+        <button class="btn btn-primary" onclick="goSlide(2)">下一页：报销细则与 3 周退场 →</button>
+      </div>
+    </section>
+
+    <!-- SLIDE 3: REIMBURSEMENT & SUNSET -->
+    <section class="slide" id="slide-2">
+      <div class="slide-header">
+        <div>
+          <div class="slide-kicker">制度与落地</div>
+          <h1 class="slide-title">财务报销规则与公共网关 3 周平滑退场计划</h1>
+          <p class="slide-sub">先交工具包、再划转存量 16 个 GPT 号抵扣首月额度，最后正式下线公共 4000 / 4001 网关，做到不断服、零浪费。</p>
+        </div>
+      </div>
+
+      <div class="two-col" style="margin-top: 0;">
+        <div class="panel panel-ok">
+          <h3>财务报销 4 条核心规则</h3>
+          <ul>
+            <li><strong>实报实销、当月清零</strong>：不跨月累计、不用不发补贴；年付订阅按 12 个月均摊逐月报销，离职当月终止。</li>
+            <li><strong>人民币封顶、按实扣报销</strong>：6.8 汇率用于核定参考，报销以银行/支付实际人民币扣款凭证为准，在个人/小组月上限内据实报销。</li>
+            <li><strong>专款专用（附官方收据 + 扣款截图）</strong>：5 万预算专款专用于 <strong>Claude / GPT / Gemini 订阅</strong>与 <strong>DeepSeek API</strong>；各组网关机器走常规 IT/云资源预算，不占 AI 额度。</li>
+            <li><strong>资产归属清晰</strong>：个人 $20 档归个人当月使用；组长统筹的共享旗舰/进阶号须用公共工作邮箱登记台账，异动交接。</li>
+          </ul>
+        </div>
+        <div class="panel panel-info">
+          <h3>预算与运维收益一览</h3>
+          <ul>
+            <li><strong>财务绝对可控</strong>：AI 支出锁死在 <strong>≤ 5.0 万/月</strong>，按 88% 活跃实报实销实际仅约 <strong>4.38 万/月</strong>。</li>
+            <li><strong>彻底卸下公共运维包袱</strong>：不再维护 226 人大池子、不再处理全公司 503 投诉和 DeepSeek 公共大账单。</li>
+            <li><strong>三家齐价最好算账</strong>：Claude / GPT / Gemini 统一 $20/$100/$200 三档，余钱全部走 DeepSeek API，零杂项扯皮。</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="three-col">
+        <div class="panel">
+          <h3>第 1 周 · 定口径 + 发模板</h3>
+          <ul>
+            <li>拍板分配方案（建议方案二：研发 ¥300 / 非研 ¥180）并发布财务报销细则。</li>
+            <li>发布「组长 Sub2API 一键部署包 + 客户端 <code>--dacs-url</code> 脚本」。</li>
+            <li>收集需要进 DACS 的组长清单，一次性提单开通 DACS 放行白名单。</li>
+          </ul>
+        </div>
+        <div class="panel">
+          <h3>第 2 周 · 自建起服 + 存量划转</h3>
+          <ul>
+            <li>需进 DACS 的组长拉起本组网关；不进 DACS 的成员直接自购个人 $20 档订阅。</li>
+            <li><strong>存量 16 个未到期 GPT 号（12 Pro200 + 4 Pro100）直接划转给研发/测试大组</strong>，抵扣首月报销额度，零浪费。</li>
+          </ul>
+        </div>
+        <div class="panel">
+          <h3>第 3 周 · 公共网关正式退场</h3>
+          <ul>
+            <li>公共网关 4000 / 4001 发公告停服，关停公共 DeepSeek 充值池与日报定时任务。</li>
+            <li>全面切入「各组自管 + 月底凭据报销、总额封顶 5 万」稳态。</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="slide-footer">
+        <button class="btn" onclick="goSlide(1)">← 上一页</button>
+        <span class="brand-meta">第 3 / 3 页</span>
+        <button class="btn btn-primary" onclick="goSlide(0)">回到第 1 页总览</button>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const GROUPS = [
+      { name: '研发 · dpad',  n: 36, dev: true,  tech: true,  pool: true  },
+      { name: '研发 · ecube', n: 20, dev: true,  tech: true,  pool: true  },
+      { name: '研发 · wcan',  n: 20, dev: true,  tech: true,  pool: true  },
+      { name: '测试',         n: 62, dev: false, tech: false, pool: true  },
+      { name: '产品',         n: 26, dev: false, tech: false, pool: false },
+      { name: '大数据',       n: 22, dev: false, tech: true,  pool: true  },
+      { name: '嵌入式',       n: 16, dev: false, tech: true,  pool: true  },
+      { name: '运营',         n: 12, dev: false, tech: false, pool: false },
+      { name: 'UI',           n: 6,  dev: false, tech: false, pool: false },
+      { name: '架构',         n: 4,  dev: false, tech: true,  pool: false },
+      { name: '运维',         n: 2,  dev: false, tech: true,  pool: false },
+    ];
+
+    const SCHEMES = {
+      flat: { name: '方案一（均分 ¥220）', per: () => 220 },
+      dev:  { name: '方案二（研发 ¥300 / 非研 ¥180）', per: g => g.dev ? 300 : 180 },
+      tech: { name: '方案三（技术 ¥260 / 通用 ¥175）', per: g => g.tech ? 260 : 175 },
+    };
+
+    const state = { slide: 0, mode: 'slides', scale: 'lg', scheme: 'dev', buy: 'flagship' };
+    const fmt = (n) => '¥' + Math.round(n).toLocaleString('en-US');
+
+    function render() {
+      const sc = SCHEMES[state.scheme];
+      let sumN = 0, sumB = 0, sumPlus = 0, sumPlusCost = 0, sumRem = 0;
+      let sumF200 = 0, sumF100 = 0, sumApi = 0;
+
+      const rows = GROUPS.map(g => {
+        const unit = sc.per(g);
+        const B = g.n * unit;
+        const perPlus = state.buy === 'maxplus' ? Math.floor(unit / 136) : 1;
+        const plusCnt = g.n * perPlus;
+        const plusCost = plusCnt * 136;
+        const rem = B - plusCost;
+        const perRem = unit - perPlus * 136;
+
+        sumN += g.n;
+        sumB += B;
+        sumPlus += plusCnt;
+        sumPlusCost += plusCost;
+        sumRem += rem;
+
+        let allocText = '';
+        if (state.buy === 'flagship') {
+          if (g.pool) {
+            let avail = rem;
+            const f200 = Math.floor(avail / 1360);
+            avail -= f200 * 1360;
+            const f100 = Math.floor(avail / 680);
+            avail -= f100 * 680;
+            sumF200 += f200;
+            sumF100 += f100;
+            sumApi += avail;
+
+            const parts = [];
+            if (f200 > 0) parts.push('<strong>' + f200 + ' 个 $200 旗舰（' + fmt(f200 * 1360) + '）</strong>');
+            if (f100 > 0) parts.push('<strong>' + f100 + ' 个 $100 进阶（' + fmt(f100 * 680) + '）</strong>');
+            parts.push('DeepSeek API ' + fmt(avail));
+            allocText = parts.join(' + ');
+          } else {
+            sumApi += rem;
+            const f100 = Math.floor(rem / 680);
+            if (f100 >= 1) {
+              allocText = '每人余 ¥' + perRem + ' 充 DeepSeek API（或组内合买 ' + f100 + ' 个 $100 号 + ' + fmt(rem - f100 * 680) + ' DeepSeek API）';
+            } else {
+              allocText = '每人余 ¥' + perRem + ' 充 DeepSeek API';
+            }
+          }
+        } else {
+          sumApi += rem;
+          if (perPlus === 2) {
+            allocText = '每人双 $20 档后余 ¥' + perRem + '：全部充 DeepSeek API（共 <strong>' + fmt(rem) + '</strong>）';
+          } else {
+            allocText = '每人余 ¥' + perRem + ' 全部充 DeepSeek API（共 <strong>' + fmt(rem) + '</strong>）';
+          }
+        }
+
+        return '<tr>'
+          + '<td><strong>' + g.name + '</strong><span class="subline">¥' + unit + '/人/月</span></td>'
+          + '<td class="num">' + g.n + ' 人</td>'
+          + '<td class="num">' + fmt(B) + '</td>'
+          + '<td><span class="num">' + plusCnt + ' 个</span><span class="subline">每人 ' + perPlus + ' 个 · 共 ' + fmt(plusCost) + '</span></td>'
+          + '<td class="num">' + fmt(rem) + '<span class="subline">每人剩 ¥' + perRem + '</span></td>'
+          + '<td>' + allocText + '</td>'
+          + '</tr>';
+      });
+
+      const totalAllocSummary = state.buy === 'flagship'
+        ? sumF200 + ' 个 $200 旗舰（' + fmt(sumF200 * 1360) + '）' + (sumF100 > 0 ? '+ ' + sumF100 + ' 个 $100 进阶（' + fmt(sumF100 * 680) + '）' : '') + '+ ' + fmt(sumApi) + ' DeepSeek API'
+        : fmt(sumApi) + ' 全部充 DeepSeek API（不扣机器费）';
+
+      rows.push(
+        '<tr class="row-total">'
+        + '<td>全公司合计</td>'
+        + '<td class="num">' + sumN + ' 人</td>'
+        + '<td class="num">' + fmt(sumB) + '</td>'
+        + '<td><span class="num">' + sumPlus + ' 个</span><span class="subline">共 ' + fmt(sumPlusCost) + '</span></td>'
+        + '<td class="num">' + fmt(sumRem) + '</td>'
+        + '<td>' + totalAllocSummary + '</td>'
+        + '</tr>'
+      );
+
+      document.getElementById('groupBody').innerHTML = rows.join('');
+      document.getElementById('groupTitle').textContent =
+        '各业务组明细：买几个 $20 档 + 剩余资金精确分配（' + sc.name + ' · ' + (state.buy === 'flagship' ? '买法 A' : '买法 B') + ' · 不含机器费）';
+
+      document.getElementById('kpiTotal').textContent = fmt(sumB);
+      document.getElementById('kpiTotalSub').textContent = '严格 ≤ ¥50,000（88% 活跃实报约 ' + fmt(sumB * 0.88) + '）';
+      document.getElementById('kpiPlus').textContent = sumPlus + ' 个';
+      document.getElementById('kpiPlusSub').textContent = '共花 ' + fmt(sumPlusCost) + '（占预算 ' + (sumPlusCost / sumB * 100).toFixed(1) + '%）';
+      document.getElementById('kpiRem').textContent = fmt(sumRem);
+      document.getElementById('kpiRemSub').textContent = '占总预算 ' + (sumRem / sumB * 100).toFixed(1) + '%，全部买订阅/API';
+
+      if (state.buy === 'flagship') {
+        document.getElementById('kpiExtra').textContent = sumF200 + ' 旗舰' + (sumF100 > 0 ? ' + ' + sumF100 + ' 进阶' : '');
+        document.getElementById('kpiExtraSub').textContent = '另余 ' + fmt(sumApi) + ' DeepSeek API（不扣机器费）';
+      } else {
+        document.getElementById('kpiExtra').textContent = sumPlus + ' 个人 $20 档';
+        document.getElementById('kpiExtraSub').textContent = '另余 ' + fmt(sumApi) + ' 充 DeepSeek API';
+      }
+
+      document.getElementById('s1Takeaway').textContent =
+        '一眼看懂（' + sc.name + '，不含机器费）：全公司先买 ' + sumPlus + ' 个 $20 档花 ' + fmt(sumPlusCost) + '，剩余 ' + fmt(sumRem) + ' 全部配成：' + totalAllocSummary + '。';
+    }
+
+    function goSlide(idx) {
+      if (idx < 0 || idx > 2) return;
+      state.slide = idx;
+      document.querySelectorAll('.slide').forEach((el, i) => el.classList.toggle('active', i === idx));
+      document.querySelectorAll('.tab-btn').forEach((el, i) => el.classList.toggle('active', i === idx));
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function setMode(m) {
+      state.mode = m;
+      document.body.setAttribute('data-mode', m);
+      document.getElementById('modeSlides').classList.toggle('active', m === 'slides');
+      document.getElementById('modeAll').classList.toggle('active', m === 'all');
+    }
+
+    function setScale(s) {
+      state.scale = s;
+      document.body.setAttribute('data-scale', s);
+      ['Md', 'Lg', 'Xl'].forEach(k => document.getElementById('scale' + k).classList.toggle('active', k.toLowerCase() === s));
+    }
+
+    function setScheme(v) {
+      state.scheme = v;
+      document.getElementById('schFlat').classList.toggle('active', v === 'flat');
+      document.getElementById('schDev').classList.toggle('active', v === 'dev');
+      document.getElementById('schTech').classList.toggle('active', v === 'tech');
+      render();
+    }
+
+    function setBuy(b) {
+      state.buy = b;
+      document.getElementById('buyFlagship').classList.toggle('active', b === 'flagship');
+      document.getElementById('buyMaxPlus').classList.toggle('active', b === 'maxplus');
+      render();
+    }
+
+    function toggleFullscreen() {
+      if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
+      else document.exitFullscreen?.();
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (state.mode !== 'slides') return;
+      if (e.key === 'ArrowRight' || e.key === 'PageDown') goSlide(state.slide + 1);
+      if (e.key === 'ArrowLeft' || e.key === 'PageUp') goSlide(state.slide - 1);
+    });
+
+    render();
+  </script>
+</body>
+</html>

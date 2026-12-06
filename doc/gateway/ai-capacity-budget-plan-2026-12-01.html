@@ -1,0 +1,847 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>公司 AI 网关（4000 / 4001）扩容方案与成本对比 · 2026-12-01</title>
+  <style>
+    :root {
+      --bg: #f6f5f1;
+      --surface: #ffffff;
+      --surface-subtle: #f1f0eb;
+      --border: #e2e0d8;
+      --border-strong: #cfccc2;
+      --ink: #14181f;
+      --ink-secondary: #47505e;
+      --ink-muted: #6e7787;
+      --accent: #0f766e;
+      --accent-soft: #ecfdf5;
+      --accent-border: #99f6e4;
+      --accent-ink: #115e59;
+      --warn: #b45309;
+      --warn-soft: #fffbeb;
+      --danger: #b91c1c;
+      --danger-soft: #fef2f2;
+      --info: #1d4ed8;
+      --info-soft: #eff6ff;
+      --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+      --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+      --scale: 1;
+      --radius: 12px;
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 6px 20px rgba(15, 23, 42, 0.04);
+    }
+
+    body[data-scale="lg"] { --scale: 1.14; }
+    body[data-scale="xl"] { --scale: 1.28; }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: calc(15px * var(--scale));
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(255, 255, 255, 0.94);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+    }
+
+    .brand-title {
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .brand-meta {
+      font-size: 13px;
+      color: var(--ink-muted);
+    }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .seg {
+      display: inline-flex;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 3px;
+      gap: 2px;
+    }
+
+    .seg button, .btn {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--ink-secondary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 500;
+      padding: 6px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 0.15s, color 0.15s;
+      white-space: nowrap;
+    }
+
+    .seg button.active {
+      background: var(--surface);
+      color: var(--ink);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+    }
+
+    .btn {
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      color: var(--ink);
+    }
+
+    .btn:hover { background: var(--surface-subtle); }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+
+    .btn-primary:hover { background: var(--accent-ink); }
+
+    .nav-tabs {
+      max-width: 1480px;
+      margin: 18px auto 0;
+      padding: 0 28px;
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .tab-list {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .tab-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink-secondary);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      font-weight: 500;
+      padding: 9px 16px;
+      border-radius: 9px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .tab-btn:hover {
+      border-color: var(--border-strong);
+      color: var(--ink);
+    }
+
+    .tab-btn.active {
+      background: var(--ink);
+      border-color: var(--ink);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .kbd-hint {
+      font-size: 13px;
+      color: var(--ink-muted);
+    }
+
+    .container {
+      max-width: 1480px;
+      margin: 18px auto 64px;
+      padding: 0 28px;
+    }
+
+    .slide {
+      display: none;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 32px 36px;
+      margin-bottom: 24px;
+    }
+
+    .slide.active { display: block; }
+    body[data-mode="all"] .slide { display: block; }
+    body[data-mode="all"] .nav-tabs { display: none; }
+
+    .slide-header {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 20px;
+      flex-wrap: wrap;
+      padding-bottom: 18px;
+      margin-bottom: 22px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .slide-kicker {
+      font-size: calc(12px * var(--scale));
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+
+    .slide-title {
+      margin: 0;
+      font-size: calc(25px * var(--scale));
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+    }
+
+    .slide-sub {
+      margin: 6px 0 0;
+      font-size: calc(14px * var(--scale));
+      color: var(--ink-secondary);
+    }
+
+    .assumptions {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      flex-wrap: wrap;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin-bottom: 20px;
+      font-size: calc(13.5px * var(--scale));
+    }
+
+    .assumption-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .assumption-label {
+      color: var(--ink-secondary);
+      font-weight: 600;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 22px;
+    }
+
+    .kpi {
+      border: 1px solid var(--border);
+      background: var(--bg);
+      border-radius: 10px;
+      padding: 16px 18px;
+    }
+
+    .kpi.highlight {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+    }
+
+    .kpi-label {
+      font-size: calc(12.5px * var(--scale));
+      color: var(--ink-secondary);
+      margin-bottom: 6px;
+    }
+
+    .kpi-val {
+      font-size: calc(26px * var(--scale));
+      font-weight: 800;
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+    }
+
+    .kpi.highlight .kpi-val { color: var(--accent-ink); }
+
+    .kpi-sub {
+      font-size: calc(12.5px * var(--scale));
+      color: var(--ink-muted);
+      margin-top: 6px;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: calc(14.5px * var(--scale));
+      background: var(--surface);
+    }
+
+    th, td {
+      padding: calc(13px * var(--scale)) calc(15px * var(--scale));
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+
+    thead th {
+      background: var(--surface-subtle);
+      font-weight: 700;
+      color: var(--ink);
+      font-size: calc(13.5px * var(--scale));
+      line-height: 1.35;
+      border-bottom: 2px solid var(--border-strong);
+    }
+
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover td { background: rgba(15, 23, 42, 0.018); }
+
+    .num {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .subline {
+      display: block;
+      font-size: calc(12.5px * var(--scale));
+      color: var(--ink-muted);
+      font-weight: 400;
+      margin-top: 3px;
+    }
+
+    .col-rec {
+      background: var(--accent-soft) !important;
+      border-left: 2px solid var(--accent-border);
+      border-right: 2px solid var(--accent-border);
+    }
+
+    thead th.col-rec {
+      background: #d1fae5 !important;
+      color: var(--accent-ink);
+      border-top: 3px solid var(--accent);
+    }
+
+    tr.row-total td {
+      background: #f8fafc;
+      font-weight: 700;
+      border-top: 2px solid var(--border-strong);
+      font-size: calc(15.5px * var(--scale));
+    }
+
+    tr.row-total td.col-rec {
+      background: #d1fae5 !important;
+      color: var(--accent-ink);
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: calc(11.5px * var(--scale));
+      font-weight: 700;
+      vertical-align: middle;
+    }
+
+    .badge-rec { background: var(--accent); color: #fff; }
+    .badge-ok { background: var(--accent-soft); color: var(--accent-ink); border: 1px solid var(--accent-border); }
+    .badge-warn { background: var(--warn-soft); color: var(--warn); border: 1px solid #fde68a; }
+    .badge-bad { background: var(--danger-soft); color: var(--danger); border: 1px solid #fecaca; }
+
+    .three-col {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+      margin-top: 20px;
+    }
+
+    .panel {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px 20px;
+      background: var(--bg);
+    }
+
+    .panel h3 {
+      margin: 0 0 10px;
+      font-size: calc(16px * var(--scale));
+      font-weight: 700;
+    }
+
+    .panel ul {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--ink-secondary);
+    }
+
+    .panel li { margin-bottom: 7px; }
+    .panel li:last-child { margin-bottom: 0; }
+
+    .panel-ok { background: var(--accent-soft); border-color: var(--accent-border); }
+    .panel-ok h3 { color: var(--accent-ink); }
+    .panel-info { background: var(--info-soft); border-color: #bfdbfe; }
+    .panel-info h3 { color: var(--info); }
+
+    .slide-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 24px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+    }
+
+    body[data-mode="all"] .slide-footer { display: none; }
+
+    .takeaway {
+      margin-top: 18px;
+      padding: 14px 18px;
+      border-left: 4px solid var(--accent);
+      background: var(--accent-soft);
+      border-radius: 0 8px 8px 0;
+      color: var(--accent-ink);
+      font-weight: 500;
+    }
+
+    @media (max-width: 960px) {
+      .kpi-grid, .three-col { grid-template-columns: 1fr; }
+      .slide { padding: 20px 18px; }
+    }
+
+    @media print {
+      .topbar, .nav-tabs, .slide-footer, .assumptions { display: none !important; }
+      body { background: #fff; font-size: 13px; }
+      .container { max-width: none; margin: 0; padding: 0; }
+      .slide {
+        display: block !important;
+        box-shadow: none;
+        border: none;
+        padding: 12px 0;
+        page-break-after: always;
+      }
+      .slide:last-child { page-break-after: auto; }
+    }
+  </style>
+</head>
+<body data-mode="slides" data-scale="lg">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-title">AI 网关（4000 / 4001）扩容方案与成本对比</span>
+      <span class="brand-meta">2026-12-01 · 226 人（月活 199）· 1 美元 = 7 元</span>
+    </div>
+    <div class="controls">
+      <div class="seg" role="group" aria-label="显示模式">
+        <button id="modeSlides" class="active" onclick="setMode('slides')">逐页演讲</button>
+        <button id="modeAll" onclick="setMode('all')">全页一览</button>
+      </div>
+      <div class="seg" role="group" aria-label="字号调节">
+        <button id="scaleMd" onclick="setScale('md')">标准</button>
+        <button id="scaleLg" class="active" onclick="setScale('lg')">演讲大字</button>
+        <button id="scaleXl" onclick="setScale('xl')">投屏超大</button>
+      </div>
+      <button class="btn" onclick="toggleFullscreen()">全屏</button>
+      <button class="btn btn-primary" onclick="window.print()">打印 / 存 PDF</button>
+    </div>
+  </header>
+
+  <nav class="nav-tabs">
+    <div class="tab-list">
+      <button class="tab-btn active" data-slide="0" onclick="goSlide(0)">1. 三套总方案对比</button>
+      <button class="tab-btn" data-slide="1" onclick="goSlide(1)">2. 三周落地与核对项</button>
+    </div>
+    <span class="kbd-hint">支持键盘 ← / → 快速翻页</span>
+  </nav>
+
+  <main class="container">
+    <!-- SLIDE 1: MAIN COMPARISON -->
+    <section class="slide active" id="slide-0">
+      <div class="slide-header">
+        <div>
+          <div class="slide-kicker">核心决策总表</div>
+          <h1 class="slide-title">三套总方案横向对比（国内仅 DeepSeek，国外 GPT + Grok + Google）</h1>
+          <p class="slide-sub">统一按 1 美元 = 7 元折算（200 美元档 = ¥1,400 / 月；100 美元档 = ¥700 / 月；20 美元档 = ¥140 / 月），纯硬采购价口径。</p>
+        </div>
+      </div>
+
+      <div class="assumptions">
+        <div class="assumption-group">
+          <span class="assumption-label">扩容后 DeepSeek 回落预估（三方案一致）：</span>
+          <div class="seg">
+            <button id="dsLow" onclick="setDS('low')">保守（-20%）</button>
+            <button id="dsMid" class="active" onclick="setDS('mid')">中性（-40% · 默认）</button>
+            <button id="dsHigh" onclick="setDS('high')">乐观（-50%）</button>
+          </div>
+        </div>
+        <div class="assumption-group">
+          <span class="assumption-label"><code>agy</code> / CLI 海外独立机器：</span>
+          <div class="seg">
+            <button id="runCloud8" class="active" onclick="setRunner('cloud8')">海外 8C16G（+¥1,300 · 默认）</button>
+            <button id="runCloud16" onclick="setRunner('cloud16')">海外 16C32G（+¥2,450 · 高并发）</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi highlight">
+          <div class="kpi-label">推荐方案 B · 稳态月费</div>
+          <div class="kpi-val" id="kpiBMonth">¥55,550</div>
+          <div class="kpi-sub" id="kpiBDelta">较现状 +¥16,450 / 月（年 ¥66.7 万）</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">对比纯补 GPT（方案 A）</div>
+          <div class="kpi-val" id="kpiBvsA">多 ¥1,300/月</div>
+          <div class="kpi-sub" id="kpiBvsASub">仅多 1 台海外机 · 扣赠金净省 ¥2,900/月</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">每月自带官方 API 赠金</div>
+          <div class="kpi-val">¥4,200</div>
+          <div class="kpi-sub" id="kpiBNet">600 美元/月 · 扣赠金净月费 ¥51,350</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">第 1 个月灰度现金</div>
+          <div class="kpi-val" id="kpiM1">¥45,110</div>
+          <div class="kpi-sub" id="kpiM1Delta">首月仅比现状多花 +¥6,010 先验证</div>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 20%;">成本项 / 指标</th>
+              <th style="width: 17%;">现状基线<br><span class="subline">超载欠配</span></th>
+              <th style="width: 19%;">方案 A：纯补 GPT<br><span class="subline">对照组 · 不加机</span></th>
+              <th class="col-rec" style="width: 23%;">方案 B：GPT + Grok + Google <code>agy</code> <span class="badge badge-rec">推荐</span><br><span class="subline">12/01 新规 Headless · 含海外机</span></th>
+              <th style="width: 21%;">方案 C：极限省钱<br><span class="subline">Google Pro <code>gemini-cli</code> · 含海外机</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>OpenAI GPT</strong></td>
+              <td><span class="num">¥19,600</span><span class="subline">12 Pro200 + 4 Pro100</span></td>
+              <td><span class="num">¥42,000</span><span class="subline">30 Pro200（美16 / 东14）</span></td>
+              <td class="col-rec"><span class="num">¥25,200</span><span class="subline">18 Pro200（美10 / 东8）</span></td>
+              <td><span class="num">¥25,200</span><span class="subline">18 Pro200（美10 / 东8）</span></td>
+            </tr>
+            <tr>
+              <td><strong>xAI Grok Ultra</strong><span class="subline">Sub2API 原生 OAuth</span></td>
+              <td><span class="num">¥0</span></td>
+              <td><span class="num">¥0</span></td>
+              <td class="col-rec"><span class="num">¥8,400</span><span class="subline">6 Ultra（美4 / 东2）</span></td>
+              <td><span class="num">¥8,400</span><span class="subline">6 Ultra（美4 / 东2）</span></td>
+            </tr>
+            <tr>
+              <td><strong>Google Gemini</strong></td>
+              <td><span class="num">¥0</span></td>
+              <td><span class="num">¥0</span></td>
+              <td class="col-rec"><span class="num">¥8,400</span><span class="subline">6 Ultra 20x（<code>agy</code>+赠金）</span></td>
+              <td><span class="num">¥4,480</span><span class="subline">12 Pro CLI + 2 Ultra</span></td>
+            </tr>
+            <tr>
+              <td><strong>独享静态 ISP IP</strong><span class="subline">1 池化号 = 1 IP × ¥25</span></td>
+              <td><span class="num">¥0</span></td>
+              <td><span class="num">¥750</span><span class="subline">30 IP（30 GPT）</span></td>
+              <td class="col-rec"><span class="num">¥750</span><span class="subline">30 IP（18+6+6）</span></td>
+              <td><span class="num">¥900</span><span class="subline">36 IP（18+6+12 Pro）</span></td>
+            </tr>
+            <tr>
+              <td><strong>DeepSeek API</strong><span class="subline">国内唯一 · 三方案同口径回落</span></td>
+              <td><span class="num" id="tDSBase">¥19,500</span></td>
+              <td><span class="num" id="tDSA">¥11,500</span></td>
+              <td class="col-rec"><span class="num" id="tDSB">¥11,500</span></td>
+              <td><span class="num" id="tDSC">¥11,500</span></td>
+            </tr>
+            <tr>
+              <td><strong>新增海外服务器</strong><span class="subline">只补号不加机，均不单扣损耗</span></td>
+              <td><span class="num">¥0</span><span class="subline">存量 2C4G × 2</span></td>
+              <td><span class="num">¥0</span><span class="subline">现有 2C4G 够用</span></td>
+              <td class="col-rec"><span class="num" id="tSrvB">¥1,300</span><span class="subline" id="tSrvBSub">新增海外 8C16G</span></td>
+              <td><span class="num" id="tSrvC">¥1,300</span><span class="subline" id="tSrvCSub">新增海外 8C16G</span></td>
+            </tr>
+            <tr class="row-total">
+              <td>月度总预算</td>
+              <td><span class="num" id="totBase">¥39,100</span></td>
+              <td><span class="num" id="totA">¥54,250</span></td>
+              <td class="col-rec"><span class="num" id="totB">¥55,550</span></td>
+              <td><span class="num" id="totC">¥51,780</span></td>
+            </tr>
+            <tr>
+              <td><strong>较现状月净增</strong></td>
+              <td>—</td>
+              <td><span class="num" id="delA">+¥15,150</span></td>
+              <td class="col-rec"><span class="num" id="delB">+¥16,450</span></td>
+              <td><span class="num" id="delC">+¥12,680</span></td>
+            </tr>
+            <tr>
+              <td><strong>年度总预算（12月）</strong></td>
+              <td><span class="num" id="yrBase">¥46.9 万</span></td>
+              <td><span class="num" id="yrA">¥65.1 万</span></td>
+              <td class="col-rec"><span class="num" id="yrB">¥66.7 万</span></td>
+              <td><span class="num" id="yrC">¥62.1 万</span></td>
+            </tr>
+            <tr>
+              <td><strong>人均月费（226 人）</strong></td>
+              <td><span class="num" id="ppBase">¥173</span></td>
+              <td><span class="num" id="ppA">¥240</span></td>
+              <td class="col-rec"><span class="num" id="ppB">¥246</span></td>
+              <td><span class="num" id="ppC">¥229</span></td>
+            </tr>
+            <tr>
+              <td><strong>官方 API 赠金回血</strong></td>
+              <td>¥0</td>
+              <td>¥0</td>
+              <td class="col-rec"><span class="num">¥4,200 / 月</span><span class="subline">另送 1.2 万 Colab 单元</span></td>
+              <td><span class="num">¥2,240 / 月</span><span class="subline">另送 4,000 Colab 单元</span></td>
+            </tr>
+            <tr>
+              <td><strong>扣 API 赠金后净月费</strong></td>
+              <td><span class="num" id="netBase">¥39,100</span></td>
+              <td><span class="num" id="netA">¥54,250</span></td>
+              <td class="col-rec"><span class="num" id="netB">¥51,350</span></td>
+              <td><span class="num" id="netC">¥49,540</span></td>
+            </tr>
+            <tr>
+              <td><strong>封号与风控风险</strong><span class="subline">B 与 C 风险同级，均不单扣损耗</span></td>
+              <td><span class="badge badge-bad">高（已 30% 降权）</span></td>
+              <td><span class="badge badge-bad">中～高</span><span class="subline">30 GPT OAuth 单押</span></td>
+              <td class="col-rec"><span class="badge badge-warn">中（与 C 同级·分散）</span><span class="subline">Google 不连坐主号；单号 ¥1,400 沉没更高</span></td>
+              <td><span class="badge badge-warn">中（与 B 同级·分散）</span><span class="subline">同样不连坐主号；单号 ¥140 沉没低但包壳易限流</span></td>
+            </tr>
+            <tr>
+              <td><strong>灾备与工程复杂度</strong></td>
+              <td><span class="badge badge-bad">单押 GPT</span></td>
+              <td><span class="badge badge-bad">单押 GPT</span><span class="subline">维护最低（不加机）</span></td>
+              <td class="col-rec"><span class="badge badge-ok">三引擎 · 旗舰模型</span><span class="subline">中（多管 1 台海外机）</span></td>
+              <td><span class="badge badge-warn">Pro 易降 Flash</span><span class="subline">高（加机 + 自建 CLI 壳）</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="takeaway" id="mainTakeaway">
+        核心结论：三方案 DeepSeek 同口径回落后，方案 B（¥55,550/月）比纯补 GPT 方案 A（¥54,250/月）账面仅多 1 台海外机（+¥1,300/月），但扣完 ¥4,200 API 赠金后净月费反而省 ¥2,900/月；对比方案 C（¥51,780/月）扣赠金后净差仅 ¥1,810/月（人均 ¥8/月），即可拿到满血旗舰模型与 1.2 万 Colab 算力。
+      </div>
+      <div class="panel" style="margin-top: 14px; padding: 12px 16px; font-size: calc(13px * var(--scale)); color: var(--ink-secondary);">
+        <strong>Google 通道补充说明：</strong><code>agy</code> Headless 是 Antigravity 完整 Agent 后台模式（<code>agy -p</code> / ACP），真正按 Ultra 20x 算力池缩放且稳跑旗舰模型；<code>gemini-cli</code> 按每日请求数卡死（Pro 1,500 / Ultra 2,000 次/天），所以买 Ultra 20x 不走 <code>gemini-cli</code>，而买 Pro 走 <code>gemini-cli</code> 高频易降级 Flash。
+      </div>
+
+      <div class="slide-footer">
+        <span class="brand-meta">第 1 / 2 页</span>
+        <div>
+          <button class="btn btn-primary" onclick="goSlide(1)">下一页：三周落地与核对项 →</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- SLIDE 2: ROADMAP -->
+    <section class="slide" id="slide-1">
+      <div class="slide-header">
+        <div>
+          <div class="slide-kicker">执行计划</div>
+          <h1 class="slide-title">三周落地路线与立项前 3 项必查</h1>
+          <p class="slide-sub" id="roadSub">首月先灰度验证（¥45,110，仅比现状多花 +¥6,010），拿真实数据再放量；方案 B 首年实际现金合计 ¥65.6 万元。</p>
+        </div>
+      </div>
+
+      <div class="three-col" style="margin-top: 0;">
+        <div class="panel panel-ok">
+          <h3>第 1 周 · 快速止血 + 灰度压测</h3>
+          <ul>
+            <li>先购 <strong>19 个独享静态 ISP IP</strong>（¥475，对应 16 GPT + 2 Grok + 1 Google）绑定现有号，打破「1 组 1 号」并把新号/重灾号并发降至 <strong>5–8</strong>，修美西 <code>ws_v2</code> 与东京 <code>codex-D</code>。</li>
+            <li>先买 <strong>2 个 Grok Ultra</strong>（¥2,800）原生进 Sub2API 压测一周，摸清真实周容量。</li>
+            <li>新开 <strong>1 台海外 8C16G 机器</strong>（¥1,300）+ 买 <strong>1 个 Google Ultra 20x</strong>（¥1,400）实测 <code>agy -p</code>/ACP 任务分发，并把自带 100 美元官方 API Key 接进网关。</li>
+          </ul>
+        </div>
+        <div class="panel panel-info">
+          <h3>第 2 周 · 多引擎正式放量</h3>
+          <ul>
+            <li>依据第 1 周实测结果，将 Grok Ultra 扩至 <strong>6 个</strong>（美西 4 / 东京 2，全配独立 ISP IP）。</li>
+            <li>将 Google Ultra 20x 扩至 <strong>6 个</strong>，把 600 美元/月官方 Gemini API 赠金全部接入 Sub2API 供全员应急与长文档使用。</li>
+            <li>将 12,000 Colab GPU 单元分配给算法/数据/测试团队做离线训练与评测。</li>
+          </ul>
+        </div>
+        <div class="panel">
+          <h3>第 3 周 · 校准 GPT + 日志归档</h3>
+          <ul>
+            <li>按 Grok + Google 实际分流比例，将 4 个 GPT Pro100 升为 Pro200 并补足至 <strong>18 个 Pro200</strong>（美西 10 / 东京 8）。</li>
+            <li>现有美西、东京两台 2C4G 网关机<strong>保持不升配（¥0）</strong>，上线 <code>usage_logs</code> / <code>ops_error_logs</code> 定时归档清理控住 40G 磁盘。</li>
+            <li>观察独立 8C16G <code>agy</code> 机器负载，如高峰并发紧张再按需升 16C32G。</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-top: 20px;">
+        <h3>立项下单前 3 项必查清单</h3>
+        <ul>
+          <li><strong>1. 复核 DeepSeek 官方后台人民币月结单</strong>：实测 11 月初 GPT 未过载前约 ¥10,200/月，近期过载期飙至 ¥19,500/月；扩号后按实际回落幅度校准月费。</li>
+          <li><strong>2. 核对现有 16 个 GPT 号订阅台账</strong>：确认 4 个 Pro100 的升档节点及东京 1 个停调 Pro200 能否恢复，避免重复下单。</li>
+          <li><strong>3. 拍板选方案 B 还是方案 C</strong>：两者风控同级；要满血旗舰模型与高额赠金选 <strong>方案 B（¥55,550/月，已含海外 8C16G）</strong>；只求低价走量选 <strong>方案 C（¥51,780/月，扣赠金后仅便宜 ¥1,810/月，Pro <code>gemini-cli</code> 易降 Flash）</strong>。</li>
+        </ul>
+      </div>
+
+      <div class="slide-footer">
+        <button class="btn" onclick="goSlide(0)">← 上一页</button>
+        <span class="brand-meta">第 2 / 2 页</span>
+        <button class="btn btn-primary" onclick="goSlide(0)">回到第 1 页总表</button>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const state = { slide: 0, mode: 'slides', scale: 'lg', ds: 'mid', runner: 'cloud8' };
+    const fmt = (n) => '¥' + Math.round(n).toLocaleString('en-US');
+    const fmtW = (n) => '¥' + (n * 12 / 10000).toFixed(1) + ' 万';
+    const fmtDelta = (n) => (n >= 0 ? '+' : '-') + fmt(Math.abs(n));
+
+    function render() {
+      const dsBase = 19500;
+      const dsTarget = { low: 15500, mid: 11500, high: 9500 }[state.ds];
+      const runCost = state.runner === 'cloud8' ? 1300 : 2450;
+      const runLabel = state.runner === 'cloud8' ? '新增海外 8C16G' : '新增海外 16C32G';
+
+      const base = 19600 + dsBase;
+      const totA = 42000 + 750 + dsTarget;
+      const totB = 25200 + 8400 + 8400 + 750 + dsTarget + runCost;
+      const totC = 25200 + 8400 + 4480 + 900 + dsTarget + runCost;
+
+      const m1 = 19600 + dsBase + 475 + 2800 + 1400 + 35 + runCost;
+      const yr1Cash = (m1 + totB * 11 + 175) / 10000;
+      const netSaveBA = totA - (totB - 4200);
+
+      document.getElementById('tDSBase').textContent = fmt(dsBase);
+      document.getElementById('tDSA').textContent = fmt(dsTarget);
+      document.getElementById('tDSB').textContent = fmt(dsTarget);
+      document.getElementById('tDSC').textContent = fmt(dsTarget);
+
+      document.getElementById('tSrvB').textContent = fmt(runCost);
+      document.getElementById('tSrvBSub').textContent = runLabel;
+      document.getElementById('tSrvC').textContent = fmt(runCost);
+      document.getElementById('tSrvCSub').textContent = runLabel;
+
+      document.getElementById('totBase').textContent = fmt(base);
+      document.getElementById('totA').textContent = fmt(totA);
+      document.getElementById('totB').textContent = fmt(totB);
+      document.getElementById('totC').textContent = fmt(totC);
+
+      document.getElementById('delA').textContent = fmtDelta(totA - base);
+      document.getElementById('delB').textContent = fmtDelta(totB - base);
+      document.getElementById('delC').textContent = fmtDelta(totC - base);
+
+      document.getElementById('yrBase').textContent = fmtW(base);
+      document.getElementById('yrA').textContent = fmtW(totA);
+      document.getElementById('yrB').textContent = fmtW(totB);
+      document.getElementById('yrC').textContent = fmtW(totC);
+
+      document.getElementById('ppBase').textContent = fmt(base / 226);
+      document.getElementById('ppA').textContent = fmt(totA / 226);
+      document.getElementById('ppB').textContent = fmt(totB / 226);
+      document.getElementById('ppC').textContent = fmt(totC / 226);
+
+      document.getElementById('netBase').textContent = fmt(base);
+      document.getElementById('netA').textContent = fmt(totA);
+      document.getElementById('netB').textContent = fmt(totB - 4200);
+      document.getElementById('netC').textContent = fmt(totC - 2240);
+
+      document.getElementById('kpiBMonth').textContent = fmt(totB);
+      document.getElementById('kpiBDelta').textContent = '较现状 ' + fmtDelta(totB - base) + ' / 月（年 ' + fmtW(totB) + '）';
+      document.getElementById('kpiBvsA').textContent = '多 ' + fmt(totB - totA) + '/月';
+      document.getElementById('kpiBvsASub').textContent = '仅多 1 台海外机 · 扣赠金净省 ' + fmt(netSaveBA) + '/月';
+      document.getElementById('kpiBNet').textContent = '600 美元/月 · 扣赠金净月费 ' + fmt(totB - 4200);
+      document.getElementById('kpiM1').textContent = fmt(m1);
+      document.getElementById('kpiM1Delta').textContent = '首月仅比现状多花 ' + fmtDelta(m1 - base) + ' 先验证';
+
+      document.getElementById('mainTakeaway').textContent =
+        '核心结论：三方案 DeepSeek 同口径回落后，方案 B（' + fmt(totB) + '/月）比纯补 GPT 方案 A（' + fmt(totA) + '/月）账面仅多 1 台海外机（+' + fmt(totB - totA) + '/月），但扣完 ¥4,200 API 赠金后净月费反而省 ' + fmt(netSaveBA) + '/月；对比方案 C（' + fmt(totC) + '/月）扣赠金后净差仅 ¥1,810/月（人均 ¥8/月），即可拿到满血旗舰模型与 1.2 万 Colab 算力。';
+      document.getElementById('roadSub').textContent =
+        '首月先灰度验证（' + fmt(m1) + '，仅比现状多花 ' + fmtDelta(m1 - base) + '），拿真实数据再放量；方案 B 首年实际现金合计 ¥' + yr1Cash.toFixed(1) + ' 万元。';
+    }
+
+    function goSlide(idx) {
+      if (idx < 0 || idx > 1) return;
+      state.slide = idx;
+      document.querySelectorAll('.slide').forEach((el, i) => el.classList.toggle('active', i === idx));
+      document.querySelectorAll('.tab-btn').forEach((el, i) => el.classList.toggle('active', i === idx));
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function setMode(m) {
+      state.mode = m;
+      document.body.setAttribute('data-mode', m);
+      document.getElementById('modeSlides').classList.toggle('active', m === 'slides');
+      document.getElementById('modeAll').classList.toggle('active', m === 'all');
+    }
+
+    function setScale(s) {
+      state.scale = s;
+      document.body.setAttribute('data-scale', s);
+      ['Md', 'Lg', 'Xl'].forEach(k => document.getElementById('scale' + k).classList.toggle('active', k.toLowerCase() === s));
+    }
+
+    function setDS(v) {
+      state.ds = v;
+      document.getElementById('dsLow').classList.toggle('active', v === 'low');
+      document.getElementById('dsMid').classList.toggle('active', v === 'mid');
+      document.getElementById('dsHigh').classList.toggle('active', v === 'high');
+      render();
+    }
+
+    function setRunner(v) {
+      state.runner = v;
+      document.getElementById('runCloud8').classList.toggle('active', v === 'cloud8');
+      document.getElementById('runCloud16').classList.toggle('active', v === 'cloud16');
+      render();
+    }
+
+    function toggleFullscreen() {
+      if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
+      else document.exitFullscreen?.();
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (state.mode !== 'slides') return;
+      if (e.key === 'ArrowRight' || e.key === 'PageDown') goSlide(state.slide + 1);
+      if (e.key === 'ArrowLeft' || e.key === 'PageUp') goSlide(state.slide - 1);
+    });
+
+    render();
+  </script>
+</body>
+</html>
