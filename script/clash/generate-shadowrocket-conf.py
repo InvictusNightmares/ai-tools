@@ -34,6 +34,13 @@ GOOGLE_CN_DOMAINS = (
     "xn--ngstr-lra8j.com",
 )
 
+# Plaintext HTTP URL-REGEX rules for Shadowrocket (no MITM required).
+# Catch Bilibili raw-IP mcdn/302ppio segments and HTTPDNS PCDN queries before USER-AGENT,*bili*,DIRECT.
+SHADOWROCKET_PCDN_URL_REGEXES = (
+    r"URL-REGEX,^http://[^/]+/(?:[^/?]+/)*upgcxcode/.*[?&]os=(mcdn|302ppio)(?:&|$),REJECT",
+    r"URL-REGEX,^http://httpdns\.bilivideo\.com/resolve\?.*host=[^&]*(mcdn|302ppio|nexusedgeio|szbdyd|xycdn|kuiniuca|onethingpcs|pkoplink|uhabo|bsccdn|ppio|onething|xycloud|p2cdn),REJECT",
+)
+
 
 def translate_rule(rule: str) -> list[str]:
     parts = [p.strip() for p in rule.split(",")]
@@ -85,7 +92,10 @@ def translate_rule(rule: str) -> list[str]:
         if name == "pcdn-domain" and policy == "REJECT":
             return [f"DOMAIN-SET,{REPO_RAW}/config/shadowrocket/rule-providers/pcdn-domain.list,REJECT"]
         if name == "pcdn-classical" and policy == "REJECT":
-            return [f"RULE-SET,{REPO_RAW}/config/shadowrocket/rule-providers/pcdn-wildcard.list,REJECT"]
+            return [
+                f"RULE-SET,{REPO_RAW}/config/shadowrocket/rule-providers/pcdn-wildcard.list,REJECT",
+                *SHADOWROCKET_PCDN_URL_REGEXES,
+            ]
         raise ValueError(f"unsupported RULE-SET for Shadowrocket translation: {rule!r}")
 
     if kind == "AND":

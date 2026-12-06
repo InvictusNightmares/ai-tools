@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -41,6 +42,8 @@ class ShadowrocketConfTests(unittest.TestCase):
         ad_ip_idx = rules.index(f"RULE-SET,{MOD.REPO_RAW}/config/clash/rule-providers/johnshall-shadowrocket-ad-ip.txt,REJECT,no-resolve")
         pcdn_dom_idx = rules.index(f"DOMAIN-SET,{MOD.REPO_RAW}/config/shadowrocket/rule-providers/pcdn-domain.list,REJECT")
         pcdn_wc_idx = rules.index(f"RULE-SET,{MOD.REPO_RAW}/config/shadowrocket/rule-providers/pcdn-wildcard.list,REJECT")
+        url_re_mcdn_idx = rules.index(MOD.SHADOWROCKET_PCDN_URL_REGEXES[0])
+        url_re_httpdns_idx = rules.index(MOD.SHADOWROCKET_PCDN_URL_REGEXES[1])
         deepseek_idx = rules.index("DOMAIN-SUFFIX,deepseek.com,PROXY")
         cn_dom_idx = rules.index(f"DOMAIN-SET,{MOD.BM7_RAW}/ChinaMaxNoIP/ChinaMaxNoIP_Domain.list,DIRECT")
         global_dom_idx = rules.index(f"DOMAIN-SET,{MOD.BM7_RAW}/Global/Global_Domain.list,PROXY")
@@ -48,10 +51,37 @@ class ShadowrocketConfTests(unittest.TestCase):
         final_idx = rules.index("FINAL,PROXY")
 
         self.assertTrue(
-            priv_idx < ad_dom_idx < ad_ip_idx < pcdn_dom_idx < pcdn_wc_idx < deepseek_idx < cn_dom_idx < global_dom_idx < geoip_cn_idx < final_idx,
+            priv_idx < ad_dom_idx < ad_ip_idx < pcdn_dom_idx < pcdn_wc_idx < url_re_mcdn_idx < url_re_httpdns_idx < deepseek_idx < cn_dom_idx < global_dom_idx < geoip_cn_idx < final_idx,
             "Shadowrocket rule precedence order broken",
         )
         self.assertEqual(final_idx, len(rules) - 1)
+
+    def test_pcdn_url_regexes_match_mcdn_and_spare_official_cdns(self):
+        mcdn_re = re.compile(MOD.SHADOWROCKET_PCDN_URL_REGEXES[0].split(",", 2)[1])
+        httpdns_re = re.compile(MOD.SHADOWROCKET_PCDN_URL_REGEXES[1].split(",", 2)[1])
+
+        # Must block raw-IP mcdn/302ppio and HTTPDNS PCDN lookups
+        self.assertRegex("http://180.153.163.184:8000/v1/resource/upgcxcode/83/59/1-1.m4s?os=mcdn&og=hw", mcdn_re)
+        self.assertRegex("http://117.186.78.114:4480/upgcxcode/31/38/1-1.m4s?a=1&os=mcdn", mcdn_re)
+        self.assertRegex("http://222.73.154.194:8000/v1/resource/upgcxcode/89/28/1-1.m4s?os=302ppio&nbs=1", mcdn_re)
+        self.assertRegex("http://httpdns.bilivideo.com/resolve?host=upos-sz-302ppio.bilivideo.com&sign=abc", httpdns_re)
+        self.assertRegex("http://httpdns.bilivideo.com/resolve?host=foo.nexusedgeio.com&sign=abc", httpdns_re)
+
+        # Must NOT block official commercial CDNs or normal HTTPDNS API resolution
+        for safe_url in (
+            "http://upos-sz-estgoss.bilivideo.com/upgcxcode/72/52/1-1.m4s?os=estgoss&og=ali",
+            "http://180.153.163.184:8000/v1/resource/upgcxcode/74/61/1-1.m4s?os=bcache&og=cos",
+            "http://180.153.163.184:8000/v1/resource/upgcxcode/74/61/1-1.m4s?os=cosbv&og=cos",
+            "http://zz12.yirujs.com/upgcxcode/26/97/1-1.m4s?os=hwbv&og=hw",
+            "http://d1--cn-gotcha208.bilivideo.com/live-bvc/123/index.m3u8?expires=1",
+        ):
+            self.assertNotRegex(safe_url, mcdn_re)
+        for safe_dns in (
+            "http://httpdns.bilivideo.com/resolve?host=api.bilibili.com&sign=abc",
+            "http://httpdns.bilivideo.com/resolve?host=upos-sz-mirrorcos.bilivideo.com&sign=abc",
+            "http://httpdns.bilivideo.com/resolve?host=zz12.yirujs.com&sign=abc",
+        ):
+            self.assertNotRegex(safe_dns, httpdns_re)
 
     def test_unknown_rule_fails_closed(self):
         with self.assertRaises(ValueError):

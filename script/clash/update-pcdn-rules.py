@@ -69,9 +69,18 @@ FORBIDDEN_REGEX_PATTERNS = (
 
 # Small curated additions not present in the three primary upstream feeds.
 CURATED_DOMAINS = (
+    "hcdn.video.qq.com",
+    "onething.net",
+    "p2cdn.com",
+    "p2p-v.byteoversea.com",
+    "pcdn.video.qq.com",
     "pcdn.xmcdn.com",
+    "ppio.cloud",
+    "upos-sz-302ppio.bilivideo.com",
+    "xycloud.com",
 )
 CURATED_REGEXES = (
+    r"^.*302ppio.*\.bilivideo\.com$",
     r"^.*pcdn.*youku\.com$",
 )
 

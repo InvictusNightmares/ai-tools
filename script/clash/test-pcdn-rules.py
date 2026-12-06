@@ -101,6 +101,14 @@ class PcdnRulesUpdaterTests(unittest.TestCase):
             self.assertIn("+.xycdn.com", domains)
             self.assertIn("+.p2p.huya.com", domains)
             self.assertIn("+.pcdn.xmcdn.com", domains)
+            self.assertIn("+.upos-sz-302ppio.bilivideo.com", domains)
+            self.assertIn("+.ppio.cloud", domains)
+            self.assertIn("+.onething.net", domains)
+            self.assertIn("+.xycloud.com", domains)
+            self.assertIn("+.p2cdn.com", domains)
+            self.assertIn("+.pcdn.video.qq.com", domains)
+            self.assertIn("+.hcdn.video.qq.com", domains)
+            self.assertIn("+.p2p-v.byteoversea.com", domains)
             self.assertNotIn("+.doh.dns.apple.com", domains)
             self.assertNotIn("+.dns.weixin.qq.com", domains)
             self.assertNotIn("+.ads.example.com", domains)
@@ -112,16 +120,19 @@ class PcdnRulesUpdaterTests(unittest.TestCase):
 
             # Non-redundant dynamic regexes preserved as DOMAIN-REGEX.
             self.assertTrue(any("biliapi\\.net" in r for r in classical))
+            self.assertTrue(any("302ppio" in r for r in classical))
             self.assertTrue(any("live)-voip\\.com" in r for r in classical))
             self.assertTrue(all(r.startswith("DOMAIN-REGEX,") for r in classical))
 
             # Shadowrocket outputs match DOMAIN-SET (.domain) and DOMAIN-WILDCARD syntax.
             self.assertIn(".mcdn.bilivideo.cn", sr_domains)
+            self.assertIn(".upos-sz-302ppio.bilivideo.com", sr_domains)
             self.assertEqual(len(sr_domains), len(domains))
             self.assertTrue(all(w.startswith("DOMAIN-WILDCARD,") for w in sr_wildcards))
             self.assertIn("DOMAIN-WILDCARD,*-p2p-pull.live-voip.com", sr_wildcards)
             self.assertIn("DOMAIN-WILDCARD,*-p2p-pull.video-voip.com", sr_wildcards)
             self.assertIn("DOMAIN-WILDCARD,*-pcdn-*.biliapi.net", sr_wildcards)
+            self.assertIn("DOMAIN-WILDCARD,*302ppio*.bilivideo.com", sr_wildcards)
 
     def test_rejects_broad_root_domains(self):
         for bad in ("qq.com", "bilivideo.cn", "apple.com", "smtcdns.net", "douyucdn.cn"):
