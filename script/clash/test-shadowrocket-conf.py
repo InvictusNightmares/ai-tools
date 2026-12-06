@@ -60,25 +60,40 @@ class ShadowrocketConfTests(unittest.TestCase):
         mcdn_re = re.compile(MOD.SHADOWROCKET_PCDN_URL_REGEXES[0].split(",", 2)[1])
         httpdns_re = re.compile(MOD.SHADOWROCKET_PCDN_URL_REGEXES[1].split(",", 2)[1])
 
-        # Must block raw-IP mcdn/302ppio and HTTPDNS PCDN lookups
-        self.assertRegex("http://180.153.163.184:8000/v1/resource/upgcxcode/83/59/1-1.m4s?os=mcdn&og=hw", mcdn_re)
-        self.assertRegex("http://117.186.78.114:4480/upgcxcode/31/38/1-1.m4s?a=1&os=mcdn", mcdn_re)
-        self.assertRegex("http://222.73.154.194:8000/v1/resource/upgcxcode/89/28/1-1.m4s?os=302ppio&nbs=1", mcdn_re)
-        self.assertRegex("http://httpdns.bilivideo.com/resolve?host=upos-sz-302ppio.bilivideo.com&sign=abc", httpdns_re)
-        self.assertRegex("http://httpdns.bilivideo.com/resolve?host=foo.nexusedgeio.com&sign=abc", httpdns_re)
+        # Must block raw-IP :8000/v1/resource/ & :4480 PCDN proxies (even when origin os= is estgoss/cosbv/bcache),
+        # explicit mcdn/302ppio URLs, and both bilivideo & Alibaba IP HTTPDNS PCDN lookups.
+        for bad_url in (
+            "http://180.153.163.184:8000/v1/resource/upgcxcode/83/59/1-1.m4s?os=mcdn&og=hw",
+            "http://1.58.218.153:8000/v1/resource/upgcxcode/46/56/1-1.m4s?os=estgoss&og=ali",
+            "http://116.196.142.99:8000/v1/resource/upgcxcode/46/56/1-1.m4s?os=cosbv&og=hw",
+            "http://180.153.163.246:8000/v1/resource/upgcxcode/06/37/1-1.m4s?os=bcache&og=cos",
+            "http://117.186.78.114:4480/upgcxcode/31/38/1-1.m4s?a=1&os=mcdn",
+            "http://222.73.154.194:8000/v1/resource/upgcxcode/89/28/1-1.m4s?os=302ppio&nbs=1",
+            "http://upos-sz-302ppio.bilivideo.com/upgcxcode/27/18/1-1.m4s?os=302ppio&og=hw",
+        ):
+            self.assertRegex(bad_url, mcdn_re)
+        for bad_dns in (
+            "http://httpdns.bilivideo.com/resolve?host=upos-sz-302ppio.bilivideo.com&sign=abc",
+            "http://httpdns.bilivideo.com/resolve?host=foo.nexusedgeio.com&sign=abc",
+            "http://203.119.238.240/191607/resolve?host=upos-sz-302ppio.bilivideo.com&query=4,6",
+        ):
+            self.assertRegex(bad_dns, httpdns_re)
 
-        # Must NOT block official commercial CDNs or normal HTTPDNS API resolution
+        # Must NOT block port-80 commercial CDNs, port-80 bcache, live streams, or normal HTTPDNS API resolution.
         for safe_url in (
             "http://upos-sz-estgoss.bilivideo.com/upgcxcode/72/52/1-1.m4s?os=estgoss&og=ali",
-            "http://180.153.163.184:8000/v1/resource/upgcxcode/74/61/1-1.m4s?os=bcache&og=cos",
-            "http://180.153.163.184:8000/v1/resource/upgcxcode/74/61/1-1.m4s?os=cosbv&og=cos",
+            "http://upos-sz-mirrorcos.bilivideo.com/upgcxcode/06/37/1-1.m4s?os=cosbv&og=cos",
+            "http://61.147.236.2/upgcxcode/21/97/1-1.m4s?os=bcache&og=hw",
+            "http://116.207.163.6/upgcxcode/06/37/1-1.m4s?os=bcache&og=hw",
             "http://zz12.yirujs.com/upgcxcode/26/97/1-1.m4s?os=hwbv&og=hw",
             "http://d1--cn-gotcha208.bilivideo.com/live-bvc/123/index.m3u8?expires=1",
+            "http://113.240.104.55/live-bvc/717323/index.m3u8?expires=1",
         ):
             self.assertNotRegex(safe_url, mcdn_re)
         for safe_dns in (
             "http://httpdns.bilivideo.com/resolve?host=api.bilibili.com&sign=abc",
             "http://httpdns.bilivideo.com/resolve?host=upos-sz-mirrorcos.bilivideo.com&sign=abc",
+            "http://203.119.206.8/191607/resolve?host=upos-sz-mirrorhw.bilivideo.com&query=4,6",
             "http://httpdns.bilivideo.com/resolve?host=zz12.yirujs.com&sign=abc",
         ):
             self.assertNotRegex(safe_dns, httpdns_re)

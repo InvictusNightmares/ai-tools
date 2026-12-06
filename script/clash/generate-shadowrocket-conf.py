@@ -35,10 +35,12 @@ GOOGLE_CN_DOMAINS = (
 )
 
 # Plaintext HTTP URL-REGEX rules for Shadowrocket (no MITM required).
-# Catch Bilibili raw-IP mcdn/302ppio segments and HTTPDNS PCDN queries before USER-AGENT,*bili*,DIRECT.
+# Catch Bilibili raw-IP :8000/v1/resource/ and :4480 PCDN edge proxies (regardless of origin os= tag),
+# explicit os=mcdn/302ppio URLs, and HTTPDNS PCDN lookups (including Alibaba HTTPDNS IP fallback)
+# before USER-AGENT,*bili*,DIRECT.
 SHADOWROCKET_PCDN_URL_REGEXES = (
-    r"URL-REGEX,^http://[^/]+/(?:[^/?]+/)*upgcxcode/.*[?&]os=(mcdn|302ppio)(?:&|$),REJECT",
-    r"URL-REGEX,^http://httpdns\.bilivideo\.com/resolve\?.*host=[^&]*(mcdn|302ppio|nexusedgeio|szbdyd|xycdn|kuiniuca|onethingpcs|pkoplink|uhabo|bsccdn|ppio|onething|xycloud|p2cdn),REJECT",
+    r"URL-REGEX,^http://(?:[0-9.]+:(?:8000|4480)/(?:v1/resource/)?upgcxcode/|[^/]+/(?:[^/?]+/)*upgcxcode/.*[?&]os=(?:mcdn|302ppio)(?:&|$)),REJECT",
+    r"URL-REGEX,^http://(?:httpdns\.bilivideo\.com|[0-9.]+/\d+)/resolve\?.*host=[^&]*(?:mcdn|302ppio|nexusedgeio|szbdyd|xycdn|kuiniuca|onethingpcs|pkoplink|uhabo|bsccdn|ppio|onething|xycloud|p2cdn),REJECT",
 )
 
 
