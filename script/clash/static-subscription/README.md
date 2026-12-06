@@ -1,10 +1,10 @@
 # 静态 Clash 订阅生成器
 
-生成器直接使用宿主机 Python：定时拉取基础 Clash 订阅，从另一份原生 Clash 订阅选取指定的 Shadowsocks + obfs 节点，生成完整 YAML。现有 nginx 容器通过共享目录读取结果，提供订阅下载；生成器在宿主机调用 `docker exec` 检查、重载 nginx，然后退出。
+生成器直接使用宿主机 Python：定时拉取基础 Clash 订阅，从另一份原生 Clash 订阅选取指定的 AnyTLS 节点，生成完整 YAML。现有 nginx 容器通过共享目录读取结果，提供订阅下载；生成器在宿主机调用 `docker exec` 检查、重载 nginx，然后退出。
 
 ## 合并行为
 
-- 根据私有配置精确选取、重命名节点。基础订阅已有同名节点时原位替换，避免重复；完整保留原生 `plugin-opts`、UDP over TCP 等字段。
+- 根据私有配置精确选取、重命名节点。基础订阅已有同名节点时原位替换，避免重复；完整保留原生 `sni`、`alpn`、UDP over TCP、会话保活等字段。
 - 保留基础节点、DNS、规则和其他策略组，只扩展指定的手动选择组。`protected_groups` 中的自动选择组不得新增这些节点。
 - `required_base_nodes` 列出必须保留的基础节点，防止上游意外返回缺失节点的配置。
 - 发布前检查 YAML 结构、选定节点参数，以及策略组和规则引用。成功后原子切换 `current` 链接，替换 YAML 和统计文件；正常成功时删除上一代输出。
@@ -149,4 +149,4 @@ python3 -m unittest discover -s script/clash/static-subscription -p 'test_*.py' 
 
 测试使用合成订阅，检查替换、去重、组过滤、规则引用、原配置保留、失败回退、过期撤下、权限与日志脱敏，并验证不调用外部程序也能完成生成和发布。
 
-组过滤扩展遵循 Mihomo 的多段 filter 语法，见 [代理组字段文档](https://wiki.metacubex.one/config/proxy-groups/#filter)。生成器对当前选定的 SS + obfs 场景做严格检查；上游改为其他协议或链式依赖时需要重新评估，不会静默发布不完整节点。
+组过滤扩展遵循 Mihomo 的多段 filter 语法，见 [代理组字段文档](https://wiki.metacubex.one/config/proxy-groups/#filter)。生成器对当前选定的 AnyTLS 节点做严格检查；上游改为其他协议或链式依赖时需要重新评估，不会静默发布不完整节点。

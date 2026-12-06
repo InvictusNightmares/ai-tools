@@ -267,14 +267,12 @@ def merge(base, extra, settings):
     for source_name, target_name in settings.nodes.items():
         require(source_name in extra_nodes, "a selected source node is missing")
         node = copy.deepcopy(extra_nodes[source_name])
-        require(node.get("type") == "ss" and node.get("plugin") == "obfs",
-                "selected nodes must be native Shadowsocks with obfs")
-        require(all(isinstance(node.get(k), str) and node[k] for k in ("server", "cipher", "password")),
+        require(node.get("type") == "anytls", "selected nodes must be AnyTLS")
+        require(all(isinstance(node.get(k), str) and node[k] for k in ("server", "password")),
                 "selected node is missing connection parameters")
         require(type(node.get("port")) is int and 1 <= node["port"] <= 65535, "invalid node port")
-        opts = node.get("plugin-opts")
-        require(isinstance(opts, dict) and opts.get("mode") in ("tls", "http")
-                and isinstance(opts.get("host"), str) and bool(opts["host"]), "invalid obfs parameters")
+        if "sni" in node:
+            require(isinstance(node["sni"], str) and bool(node["sni"]), "invalid anytls sni")
         require(not node.get("dialer-proxy"), "selected node requires an external proxy chain")
         node["name"] = target_name
         replacements[target_name] = node
@@ -312,7 +310,7 @@ def merge(base, extra, settings):
         require(node.get("server") in (change["from"], change["to"]),
                 "server override source changed; retain the previous subscription")
         uses_tls = (node.get("tls") or node.get("reality-opts")
-                    or node.get("type") in ("trojan", "hysteria", "hysteria2", "hy2", "tuic"))
+                    or node.get("type") in ("trojan", "hysteria", "hysteria2", "hy2", "tuic", "anytls"))
         require(not uses_tls or bool(node.get("servername") or node.get("sni")),
                 "TLS server override requires an explicit existing SNI")
         node["server"] = change["to"]

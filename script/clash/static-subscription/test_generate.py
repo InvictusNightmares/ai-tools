@@ -23,13 +23,17 @@ import generate as subject
 HEADER = "upload=10; download=20; total=1000; expire=0"
 
 
-def ss(name, plugin=False):
-    node = {"name": name, "type": "ss", "server": "proxy.example.invalid", "port": 443,
+def ss(name):
+    return {"name": name, "type": "ss", "server": "proxy.example.invalid", "port": 443,
             "cipher": "chacha20-ietf-poly1305", "password": "synthetic-test-password", "udp": True}
-    if plugin:
-        node.update({"plugin": "obfs", "plugin-opts": {"mode": "tls", "host": "cover.example.invalid"},
-                     "udp-over-tcp": True, "udp-over-tcp-version": 2})
-    return node
+
+
+def anytls(name):
+    return {
+        "name": name, "type": "anytls", "server": "proxy.example.invalid", "port": 2577,
+        "password": "synthetic-test-password", "udp": True, "udp-over-tcp": True,
+        "sni": "cover.example.invalid", "alpn": ["h2", "http/1.1"], "skip-cert-verify": True,
+    }
 
 
 def subscriptions():
@@ -45,7 +49,7 @@ def subscriptions():
         ],
         "rules": ["DOMAIN,service.example.invalid,PROXY", "MATCH,PROXY"],
     }
-    extra = {"proxies": [ss("SOURCE-01", True), ss("SOURCE-02", True), ss("SOURCE-UNSELECTED", True)]}
+    extra = {"proxies": [anytls("SOURCE-01"), anytls("SOURCE-02"), anytls("SOURCE-UNSELECTED")]}
     return base, extra
 
 
@@ -193,7 +197,7 @@ class MergeTests(Fixture):
 
     def test_destination_exclusions_are_rejected_in_both_group_modes(self):
         for dynamic in (True, False):
-            for exclusion in ({"exclude-filter": "^EXTRA"}, {"exclude-type": "Http|sHaDoWsOcKs"}):
+            for exclusion in ({"exclude-filter": "^EXTRA"}, {"exclude-type": "Http|aNyTlS"}):
                 with self.subTest(dynamic=dynamic, exclusion=exclusion):
                     base = copy.deepcopy(self.base)
                     base["proxy-groups"][1].update(exclusion, **{"include-all-proxies": dynamic})
@@ -217,14 +221,23 @@ class MergeTests(Fixture):
                 with self.assertRaisesRegex(subject.Failure, "duplicate"):
                     subject.merge(base, extra, self.settings)
 
-    def test_selected_node_parameters_and_chain_are_checked(self):
-        for change in ({"plugin": None}, {"password": ""}, {"port": True}, {"port": 65536},
-                       {"plugin-opts": {"mode": "tls"}}, {"dialer-proxy": "MISSING-GROUP"}):
+    def test_selected_node_parameters_type_and_chain_are_checked(self):
+        legacy_ss_obfs = {
+            "name": "SOURCE-01", "type": "ss", "server": "proxy.example.invalid", "port": 443,
+            "cipher": "chacha20-ietf-poly1305", "password": "synthetic-test-password",
+            "plugin": "obfs", "plugin-opts": {"mode": "tls", "host": "cover.example.invalid"},
+        }
+        for change in ({"type": "ss"}, {"server": ""}, {"password": ""}, {"sni": ""},
+                       {"port": True}, {"port": 0}, {"port": 65536}, {"dialer-proxy": "MISSING-GROUP"}):
             with self.subTest(change=change):
                 extra = copy.deepcopy(self.extra)
                 extra["proxies"][0].update(change)
                 with self.assertRaises(subject.Failure):
                     subject.merge(self.base, extra, self.settings)
+        extra = copy.deepcopy(self.extra)
+        extra["proxies"][0] = legacy_ss_obfs
+        with self.assertRaisesRegex(subject.Failure, "AnyTLS"):
+            subject.merge(self.base, extra, self.settings)
 
     def test_policy_name_collision_and_missing_rules_fail(self):
         for target in ("Auto", "DIRECT"):
@@ -495,7 +508,8 @@ class PipelineTests(Fixture):
         self.assertEqual(json.loads(output.getvalue())["status"], "published")
         result = yaml.safe_load((self.settings.output_dir / "current/subscription.yaml").read_bytes())
         self.assertEqual(len(result["proxies"]), 7)
-        self.assertEqual(result["proxies"][5]["plugin"], "obfs")
+        self.assertEqual(result["proxies"][5]["type"], "anytls")
+        self.assertEqual(result["proxies"][5]["sni"], "cover.example.invalid")
         self.assertEqual(result["rules"], self.base["rules"])
         self.assertEqual(result["proxy-groups"][0], self.base["proxy-groups"][0])
 
