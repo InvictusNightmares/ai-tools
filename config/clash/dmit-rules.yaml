@@ -53,6 +53,24 @@ rule-providers:
     interval: 86400
     proxy: PROXY
     size-limit: 65536
+  pcdn-domain:
+    type: http
+    behavior: domain
+    format: text
+    url: https://raw.githubusercontent.com/InvictusNightmares/ai-tools/main/config/clash/rule-providers/pcdn-domain.txt
+    path: ./ruleset/pcdn-domain.txt
+    interval: 86400
+    proxy: PROXY
+    size-limit: 262144
+  pcdn-classical:
+    type: http
+    behavior: classical
+    format: text
+    url: https://raw.githubusercontent.com/InvictusNightmares/ai-tools/main/config/clash/rule-providers/pcdn-classical.txt
+    path: ./ruleset/pcdn-classical.txt
+    interval: 86400
+    proxy: PROXY
+    size-limit: 65536
 
 rules:
   # 手工确认的直连入口。必须置于广告规则前，避免上游宽泛规则误杀。
@@ -96,6 +114,10 @@ rules:
   - DOMAIN,analytics.strava.com,REJECT
   - RULE-SET,johnshall-shadowrocket-ad-domain,REJECT
   - RULE-SET,johnshall-shadowrocket-ad-ip,REJECT,no-resolve
+
+  # PCDN 拦截：置于国内直连规则前，拦截视频/网盘/直播平台的 PCDN/MCDN 调度与 P2P 域名，回落官方 CDN 并避免后台偷跑上传。
+  - RULE-SET,pcdn-domain,REJECT
+  - RULE-SET,pcdn-classical,REJECT
 
   # DeepSeek 走代理，优先于国内域名与 IP 直连规则。
   - DOMAIN-SUFFIX,deepseek.com,PROXY

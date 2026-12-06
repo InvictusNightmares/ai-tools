@@ -1,0 +1,45 @@
+name: Update PCDN rule providers
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 9 * * *'
+      timezone: Asia/Shanghai
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-pcdn-rules
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Test PCDN updater guards
+        run: python3 script/clash/test-pcdn-rules.py
+
+      - name: Sync latest upstream PCDN rules
+        run: python3 script/clash/update-pcdn-rules.py
+
+      - name: Verify provider consistency
+        run: python3 script/clash/update-pcdn-rules.py --check
+
+      - name: Commit provider update
+        run: |
+          if git diff --quiet -- config/clash/rule-providers/pcdn-domain.txt config/clash/rule-providers/pcdn-classical.txt; then
+            echo "PCDN providers are already current."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- config/clash/rule-providers/pcdn-domain.txt config/clash/rule-providers/pcdn-classical.txt
+          git commit -m "Update PCDN blocklist rules"
+          git push

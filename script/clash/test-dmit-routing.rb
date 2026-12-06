@@ -107,13 +107,22 @@ begin
   providers = overlay.fetch('rule-providers', {})
   ad_domain = providers['johnshall-shadowrocket-ad-domain']
   ad_ip = providers['johnshall-shadowrocket-ad-ip']
+  pcdn_domain = providers['pcdn-domain']
+  pcdn_classical = providers['pcdn-classical']
   check(ad_domain.is_a?(Hash) && ad_domain['behavior'] == 'domain' && ad_domain['format'] == 'text', 'johnshall-shadowrocket-ad-domain must be a text domain provider')
   check(ad_ip.is_a?(Hash) && ad_ip['behavior'] == 'ipcidr' && ad_ip['format'] == 'text', 'johnshall-shadowrocket-ad-ip must be a text ipcidr provider')
+  check(pcdn_domain.is_a?(Hash) && pcdn_domain['behavior'] == 'domain' && pcdn_domain['format'] == 'text', 'pcdn-domain must be a text domain provider')
+  check(pcdn_classical.is_a?(Hash) && pcdn_classical['behavior'] == 'classical' && pcdn_classical['format'] == 'text', 'pcdn-classical must be a text classical provider')
   check(rules.include?('GEOIP,private,DIRECT,no-resolve'), 'GEOIP,private,DIRECT must carry no-resolve')
   check(!rules.include?('GEOIP,private,DIRECT'), 'GEOIP,private,DIRECT without no-resolve must not appear')
   check(rules.include?('RULE-SET,johnshall-shadowrocket-ad-domain,REJECT'), 'ad domain provider rule must exist')
   check(rules.include?('RULE-SET,johnshall-shadowrocket-ad-ip,REJECT,no-resolve'), 'ad ipcidr provider rule must carry no-resolve')
+  priv_idx = rules.index('GEOIP,private,DIRECT,no-resolve')
+  pcdn_domain_idx = rules.index('RULE-SET,pcdn-domain,REJECT')
+  pcdn_classical_idx = rules.index('RULE-SET,pcdn-classical,REJECT')
   cn_idx = rules.index('GEOSITE,CN,DIRECT')
+  check(priv_idx && pcdn_domain_idx && pcdn_classical_idx && cn_idx, 'missing expected private/PCDN/CN rules')
+  check(priv_idx < pcdn_domain_idx && pcdn_domain_idx < pcdn_classical_idx && pcdn_classical_idx < cn_idx, 'PCDN REJECT rules must run after private DIRECT and before GEOSITE,CN,DIRECT')
   non_cn_quic_idx = rules.index('AND,((NETWORK,UDP),(DST-PORT,443),(GEOSITE,geolocation-!cn)),REJECT')
   non_cn_idx = rules.index('GEOSITE,geolocation-!cn,PROXY')
   geoip_cn_idx = rules.index('GEOIP,CN,DIRECT')
