@@ -28,6 +28,7 @@
 | `patches/0004-filter-other-promotions.patch` | 应用于 `bing_rewards/src/rewards/app/actions/OtherPromotions.ts` | 过滤黑名单、锁定项、推广项与 `Explore on Bing`，并按账号时区判定 `daily_set_date`，消除每轮无效 SAIOS POST 噪音 |
 | `patches/0005-fix-rewards-page-parser-balance-and-claimable.patch` | 应用于 `bing_rewards/src/rewards/shared/parsers/{RewardsPageParser,NormalizeRewards}.ts` | 将显式 `"pointClaim": null` 正确解析为 `0`（消除 0 分可领时的 `claimable bonus unknown` 误报），并补充 `"balance"` 字段兼容 |
 | `patches/0006-allow-child-point-punchcards.patch` | 应用于 `bing_rewards/src/rewards/browser/actions/BrowserPunchCards.ts` | 桌面端放行父卡无徽章但子任务有积分的 Quest（如桌面 App 每周专属周卡），移动端跳过桌面 App 专属周卡避免空转 |
+| `patches/0007-reset-impit-pool-on-transport-error.patch` | 应用于 `bing_rewards/src/network/HttpClient.ts`、`AppPlatformClient.ts`、`OtherPromotions.ts` | 在 `Impit` 发生超时或传输层异常时重置连接池（消除 HTTP/2 静默半开导致同域名后续请求全部卡死），为安全 `GET` 保留重试预算，并将全超时校验明确报告为 `offer-verification-unavailable` |
 | `ql_run.sh` | `/srv/agentbox/qinglong/data/scripts/bing_rewards/ql_run.sh` | 青龙定时任务入口（`task bing_rewards/ql_run.sh`），含代理环境变量兜底 |
 | `config.example.json` | `/srv/agentbox/qinglong/data/scripts/bing_rewards/config.json`（`0600`） | 9 个核心 worker + 最低风控慢速搜索参数（开启随机滚动/点击停留、自然词源，关闭无额度/空转项） |
 | `bing_rewards_notify.js` | `/srv/agentbox/qinglong/data/scripts/bing_rewards_notify.js` | 随机启动延迟、代理/凭据隔离、默认 `en-US` 与美西时区 `America/Los_Angeles` 对齐、精准错误诊断与合理 `partial` 退出码、连续天数统计、非致命飞书推送、`--dry-run` / `--login-setup` |
@@ -76,6 +77,7 @@ git -C "$TARGET" apply /path/to/patches/0003-handle-account-interrupt.patch
 git -C "$TARGET" apply /path/to/patches/0004-filter-other-promotions.patch
 git -C "$TARGET" apply /path/to/patches/0005-fix-rewards-page-parser-balance-and-claimable.patch
 git -C "$TARGET" apply /path/to/patches/0006-allow-child-point-punchcards.patch
+git -C "$TARGET" apply /path/to/patches/0007-reset-impit-pool-on-transport-error.patch
 mkdir -p "$TARGET/sessions" && chmod 700 "$TARGET/sessions"
 
 docker exec -w /ql/data/scripts/bing_rewards qinglong bash -lc '

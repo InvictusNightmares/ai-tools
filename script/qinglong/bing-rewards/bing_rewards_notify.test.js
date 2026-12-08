@@ -527,3 +527,13 @@ test('config.example.json preserves anti-restriction pacing and disables known-s
   }
   assert.equal(parseRunEnd('[RUN-END] invalid line'), null);
 });
+
+test('patch 0007 resets Impit pool on transport errors, splits GET retry timeout, and distinguishes unavailable verification', () => {
+  const patchPath = path.join(__dirname, 'patches', '0007-reset-impit-pool-on-transport-error.patch');
+  const patch = fs.readFileSync(patchPath, 'utf8');
+  assert.match(patch, /function shouldResetPool/);
+  assert.match(patch, /resetInstance\(instance\)/);
+  assert.match(patch, /sharedInstance === failed/);
+  assert.match(patch, /offer-verification-unavailable/);
+  assert.match(patch, /retries: config\.method === 'GET' \? 1 : 0/);
+});

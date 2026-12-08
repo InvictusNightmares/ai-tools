@@ -1,0 +1,175 @@
+diff --git a/src/network/HttpClient.ts b/src/network/HttpClient.ts
+--- a/src/network/HttpClient.ts
++++ b/src/network/HttpClient.ts
+@@ -9,6 +9,8 @@ import type { RequestHeaders } from './RequestHeaders'
+ const DEFAULT_TIMEOUT = 20000
+ const MAX_RETRIES = 3
+ const RETRY_BASE_DELAY = 1000
++const RETRY_JITTER_MAX = 250
++const MIN_RETRY_ATTEMPT_TIMEOUT = 1000
+ 
+ export interface HttpRequestConfig {
+     signal?: AbortSignal
+@@ -156,7 +158,17 @@ async function toResponse<T>(res: ImpitResponse, config: HttpRequestConfig): Pro
+     }
+ }
+ 
+-async function send<T>(instance: Impit, config: HttpRequestConfig): Promise<HttpResponse<T>> {
++function shouldResetPool(error: unknown, externalSignal?: AbortSignal): boolean {
++    if (externalSignal?.aborted) return false
++    if (error instanceof HttpError || error instanceof RangeError) return false
++    return true
++}
++
++async function send<T>(
++    getInstance: () => Impit,
++    resetInstance: (failed: Impit) => void,
++    config: HttpRequestConfig
++): Promise<HttpResponse<T>> {
+     const method = (config.method ?? 'GET').toUpperCase()
+     const safeToRetry = ['GET', 'HEAD', 'OPTIONS'].includes(method)
+     const retries = safeToRetry ? (config.retries ?? MAX_RETRIES) : 0
+@@ -170,22 +182,30 @@ async function send<T>(instance: Impit, config: HttpRequestConfig): Promise<Http
+     try {
+         for (let attempt = 0; ; attempt++) {
+             signal.throwIfAborted()
+-            const attemptConfig = { ...config, signal, deadline, timeout: Math.max(1, deadline - Date.now()) }
++            const timeLeft = Math.max(1, deadline - Date.now())
++            const maxBackoff = RETRY_BASE_DELAY * 2 ** attempt + RETRY_JITTER_MAX
++            const attemptTimeout =
++                attempt < maxRetries && timeLeft > maxBackoff + MIN_RETRY_ATTEMPT_TIMEOUT * 2
++                    ? Math.floor((timeLeft - maxBackoff) / 2)
++                    : timeLeft
++            const attemptConfig = { ...config, signal, deadline, timeout: attemptTimeout }
+             const { url, init } = toInit(attemptConfig)
++            const instance = getInstance()
+             try {
+                 const res = await instance.fetch(url, init)
+                 const out = await toResponse<T>(res, attemptConfig)
+                 if (out.status >= 200 && out.status < 300) return out
+                 if (config.redirect === 'manual' && out.status >= 300 && out.status < 400) return out
+                 throw new HttpError(out.status, out)
+             } catch (error) {
++                if (shouldResetPool(error, config.signal)) resetInstance(instance)
+                 signal.throwIfAborted()
+                 const retryable =
+                     error instanceof HttpError
+                         ? [408, 425, 500, 502, 503, 504].includes(error.status)
+                         : !(error instanceof RangeError)
+                 if (!retryable || attempt >= maxRetries) throw error
+-                const backoff = RETRY_BASE_DELAY * 2 ** attempt + Math.floor(Math.random() * 250)
++                const backoff = RETRY_BASE_DELAY * 2 ** attempt + Math.floor(Math.random() * RETRY_JITTER_MAX)
+                 const wait = error instanceof HttpError ? Math.max(backoff, error.retryAfterMs ?? 0) : backoff
+                 if (Date.now() + wait >= deadline) throw error
+                 await delay(wait, undefined, { signal })
+@@ -206,6 +226,7 @@ class HttpClient {
+     private direct?: Impit
+     private account: AccountProxy
+     private defaultHeaders: RequestHeaders
++    private readonly proxyUrl?: string
+ 
+     constructor(
+         account: AccountProxy,
+@@ -215,9 +236,17 @@ class HttpClient {
+         this.account = account
+         this.defaultHeaders = { ...defaultHeaders }
+ 
+-        const proxyUrl = this.account.url && this.account.proxyHttp ? this.buildProxyUrl(this.account) : undefined
++        this.proxyUrl = this.account.url && this.account.proxyHttp ? this.buildProxyUrl(this.account) : undefined
+ 
+-        this.instance = new Impit({ browser: 'chrome', proxyUrl, timeout: DEFAULT_TIMEOUT })
++        this.instance = this.createInstance(true)
++    }
++
++    private createInstance(useProxy: boolean): Impit {
++        return new Impit({
++            browser: 'chrome',
++            ...(useProxy && this.proxyUrl ? { proxyUrl: this.proxyUrl } : {}),
++            timeout: DEFAULT_TIMEOUT
++        })
+     }
+ 
+     setDefaultHeaders(headers: RequestHeaders): void {
+@@ -234,8 +263,17 @@ class HttpClient {
+             headers: mergeRequestHeaders(this.defaultHeaders, config.headers)
+         }
+         try {
+-            if (!useProxy) this.direct ??= new Impit({ browser: 'chrome', timeout: DEFAULT_TIMEOUT })
+-            return await send<T>(useProxy ? this.instance : this.direct!, requestConfig)
++            const getInstance = useProxy
++                ? () => this.instance
++                : () => (this.direct ??= this.createInstance(false))
++            const resetInstance = useProxy
++                ? (failed: Impit) => {
++                      if (this.instance === failed) this.instance = this.createInstance(true)
++                  }
++                : (failed: Impit) => {
++                      if (this.direct === failed) this.direct = this.createInstance(false)
++                  }
++            return await send<T>(getInstance, resetInstance, requestConfig)
+         } catch (error) {
+             if (error instanceof HttpError) this.options.onError?.(error, config)
+             throw error
+@@ -262,8 +300,14 @@ class HttpClient {
+ let sharedInstance: Impit | undefined
+ 
+ export async function httpRequest<T = unknown>(config: HttpRequestConfig): Promise<HttpResponse<T>> {
+-    if (!sharedInstance) sharedInstance = new Impit({ browser: 'chrome', timeout: DEFAULT_TIMEOUT })
+-    return send<T>(sharedInstance, config)
++    return send<T>(
++        () => (sharedInstance ??= new Impit({ browser: 'chrome', timeout: DEFAULT_TIMEOUT })),
++        failed => {
++            if (sharedInstance === failed)
++                sharedInstance = new Impit({ browser: 'chrome', timeout: DEFAULT_TIMEOUT })
++        },
++        config
++    )
+ }
+ 
+ export default HttpClient
+diff --git a/src/rewards/app/AppPlatformClient.ts b/src/rewards/app/AppPlatformClient.ts
+--- a/src/rewards/app/AppPlatformClient.ts
++++ b/src/rewards/app/AppPlatformClient.ts
+@@ -106,6 +106,7 @@ export class AppPlatformClient {
+         const { maxAttempts = 3, delayMs = 1000 } = options
+         let offerFound = false
+         let confirmed = false
++        let dashboardReads = 0
+         let measured: number | null = null
+         for (let attempt = 0; attempt < maxAttempts; attempt++) {
+             this.bot.signal.throwIfAborted()
+@@ -125,6 +126,7 @@ export class AppPlatformClient {
+                 if (attempt + 1 < maxAttempts) options.onRetry?.(attempt + 1, maxAttempts)
+                 continue
+             }
++            dashboardReads++
+             this.bot.signal.throwIfAborted()
+             const balance = dashboard.response.balance
+             if (Number.isFinite(balance)) this.bot.userData.currentPoints = balance
+@@ -167,7 +169,13 @@ export class AppPlatformClient {
+         }
+         return activityResult(
+             confirmed ? 'confirmed' : 'unconfirmed',
+-            confirmed ? 'offer-progress-verified' : offerFound ? 'offer-progress-unchanged' : 'offer-not-found',
++            confirmed
++                ? 'offer-progress-verified'
++                : dashboardReads === 0
++                  ? 'offer-verification-unavailable'
++                  : offerFound
++                    ? 'offer-progress-unchanged'
++                    : 'offer-not-found',
+             offerId,
+             measured
+         )
+diff --git a/src/rewards/app/actions/OtherPromotions.ts b/src/rewards/app/actions/OtherPromotions.ts
+--- a/src/rewards/app/actions/OtherPromotions.ts
++++ b/src/rewards/app/actions/OtherPromotions.ts
+@@ -226,7 +226,7 @@ export class OtherPromotions extends BaseActivity {
+                 'X-Rewards-PartnerId': PARTNER_ID,
+                 'X-Rewards-Flights': FLIGHTS
+             },
+-            retries: 0
++            retries: config.method === 'GET' ? 1 : 0
+         })
+         if (response.data.code !== undefined && response.data.code !== 0) {
+             throw new Error(`SAIOS API responded with code ${response.data.code}`)
