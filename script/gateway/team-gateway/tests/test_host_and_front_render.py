@@ -34,10 +34,14 @@ class TestHostAndFrontRender(unittest.TestCase):
             infra_compose_yml = (origin_root / 'docker-compose.yml').read_text(encoding='utf-8')
             self.assertIn('./postgres_data:/var/lib/postgresql', infra_compose_yml)
             self.assertNotIn('PGDATA:', infra_compose_yml)
+            self.assertIn('cpus: 1.0', infra_compose_yml)
             default_conf = (origin_root / 'nginx' / 'conf.d' / '00-default.conf').read_text(encoding='utf-8')
             self.assertIn('ssl_verify_client on;', default_conf)
             self.assertIn('return 444;', default_conf)
             self.assertIn('map $http_x_forwarded_proto $forwarded_proto', default_conf)
+            self.assertIn('gzip on;', default_conf)
+            self.assertIn('text/javascript', default_conf)
+            self.assertNotIn('text/event-stream', default_conf)
 
             # 2. Provision wcan with custom admin email + random password, plus dpad
             rc = origin_host.main([
@@ -102,6 +106,9 @@ class TestHostAndFrontRender(unittest.TestCase):
             api_main = (front_root / 'api' / 'conf.d' / 'default.conf').read_text(encoding='utf-8')
             self.assertIn('proxy_pass http://host.docker.internal:14001;', api_main)
             self.assertIn('include /etc/nginx/routes.d/team-*.inc;', api_main)
+            self.assertIn('gzip on;', api_main)
+            self.assertIn('application/json', api_main)
+            self.assertNotIn('text/event-stream', api_main)
 
             # 5. Attach wcan on admin port 4011 and verify Win + Mac onboarding snippet
             wcan_handoff = origin_root / 'handoffs' / 'wcan-front-handoff.tar.gz'
@@ -136,6 +143,14 @@ class TestHostAndFrontRender(unittest.TestCase):
             self.assertIn('proxy_ssl_verify on;', route_inc)
             self.assertIn('proxy_ssl_name wcan-gateway.internal;', route_inc)
             self.assertIn('proxy_set_header Host wcan-gateway.internal;', route_inc)
+            admin_conf = (front_root / 'teams' / 'wcan' / 'conf.d' / 'default.conf').read_text(encoding='utf-8')
+            self.assertIn('gzip on;', admin_conf)
+            self.assertIn('text/javascript', admin_conf)
+            self.assertNotIn('text/event-stream', admin_conf)
+            self.assertIn('proxy_cache_path /tmp/nginx-assets-cache', admin_conf)
+            self.assertIn('location ^~ /assets/', admin_conf)
+            self.assertIn('proxy_buffering on;', admin_conf)
+            self.assertIn('X-Cache-Status', admin_conf)
 
             # 6. Port collision rejected when attaching dpad on same 4011; succeeds on 4012
             rc_dup = front_proxy.main([

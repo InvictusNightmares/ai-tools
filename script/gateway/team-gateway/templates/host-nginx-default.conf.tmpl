@@ -1,4 +1,11 @@
 # Managed by origin_host.py -- shared multi-tenant SNI + mTLS entrypoint
+gzip on;
+gzip_vary on;
+gzip_proxied any;
+gzip_comp_level 5;
+gzip_min_length 1024;
+gzip_types text/plain text/css text/javascript application/javascript application/json image/svg+xml application/xml;
+
 map $http_upgrade $connection_upgrade {
     default upgrade;
     ''      '';

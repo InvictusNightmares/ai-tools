@@ -1,4 +1,11 @@
 # Managed by front_proxy.py -- single HTTP port (e.g. 4001) routing /<team>/ to overseas HTTPS mTLS
+gzip on;
+gzip_vary on;
+gzip_proxied any;
+gzip_comp_level 4;
+gzip_min_length 1024;
+gzip_types application/json;
+
 map $http_upgrade $connection_upgrade {
     default upgrade;
     ''      '';
