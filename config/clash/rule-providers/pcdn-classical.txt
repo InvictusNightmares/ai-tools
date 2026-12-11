@@ -3,8 +3,8 @@
 # Transform: extracted non-redundant PCDN wildcard/regex rules as RE2-safe DOMAIN-REGEX entries, pruned entries covered by pcdn-domain.
 # Effective rules: 27 entries (92 domains + 27 regexes across PCDN providers).
 # Upstream sources:
-# - privacy-protection-tools/anti-AD (MIT): https://github.com/privacy-protection-tools/anti-AD/blob/593d3d7ac36a5c386b24d4f3b88ca0598dc25b52/discretion/pcdn.txt (sha256=2cdde294a65230b930032816e7ce3343651f97024693f556b812110fb068b4ff)
-# - Cats-Team/AdRules (0BSD): https://github.com/Cats-Team/AdRules/blob/00ac92da1f4b25bb3efea37d6c0db864c0bd6b8e/mod/rules/dns-rules.txt (sha256=8c93d0207e486a0c4c3d2ac3333a7239242acc8412451c9c68c2561ea1e8eaac)
+# - privacy-protection-tools/anti-AD (MIT): https://github.com/privacy-protection-tools/anti-AD/blob/69fb104723c8e53ec7f03ad6836128880f012457/discretion/pcdn.txt (sha256=2cdde294a65230b930032816e7ce3343651f97024693f556b812110fb068b4ff)
+# - Cats-Team/AdRules (0BSD): https://github.com/Cats-Team/AdRules/blob/bf93b9d4e2eafa5f3257d8d508d8d898f879d070/mod/rules/dns-rules.txt (sha256=8c93d0207e486a0c4c3d2ac3333a7239242acc8412451c9c68c2561ea1e8eaac)
 # - Womsxd/MyAdBlockRules (CC0-1.0): https://github.com/Womsxd/MyAdBlockRules/blob/60a2129009dd76eba0a3250d5356dfa13b7486b1/p2pcdnblock.txt (sha256=418826391bb43164cc46162110a3e7fc34b2030f1d22a6b98870458f52db82ae)
 
 DOMAIN-REGEX,^(.+)-p2p-(.+)\.pull\.yximgs\.com$
