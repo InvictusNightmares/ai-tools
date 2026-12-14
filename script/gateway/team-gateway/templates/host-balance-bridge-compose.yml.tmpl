@@ -1,0 +1,40 @@
+services:
+  balance-bridge:
+    image: {{PYTHON_IMAGE}}
+    container_name: team-gw-balance-bridge
+    restart: unless-stopped
+    mem_limit: 48m
+    memswap_limit: 48m
+    cpus: 0.1
+    pids_limit: 32
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      PYTHONUNBUFFERED: "1"
+      BRIDGE_LISTEN_HOST: "0.0.0.0"
+      BRIDGE_LISTEN_PORT: "18089"
+      UPSTREAM_BASE_URL: "{{POOL_UPSTREAM_URL}}"
+      UPSTREAM_TIMEOUT_SEC: "5"
+      BRIDGE_CURRENCY: "{{BRIDGE_CURRENCY}}"
+      BRIDGE_RATE_MULTIPLIER: "{{BRIDGE_RATE_MULTIPLIER}}"
+    volumes:
+      - ./balance_bridge.py:/app/balance_bridge.py:ro
+    command: ["python3", "-B", "/app/balance_bridge.py"]
+    healthcheck:
+      test: ["CMD", "python3", "-B", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18089/healthz', timeout=3).read()"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    networks:
+      - team-gw-net
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+networks:
+  team-gw-net:
+    external: true
+    name: team-gw-net

@@ -1,0 +1,54 @@
+# Managed internal pool bridge -- Docker-network-only endpoint (never exposed to host/public).
+# Proxies all inference/API traffic directly to the shared pool with zero buffering,
+# and routes GET /user/balance (and /v1/user/balance) to team-gw-balance-bridge so
+# downstream Sub2API instances can display per-key remaining quota/balance.
+server {
+    listen {{BRIDGE_NGINX_PORT}};
+    server_name _;
+
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    client_max_body_size 200m;
+    keepalive_timeout 75s;
+    keepalive_requests 2000;
+
+    location = /user/balance {
+        set $balance_bridge_upstream "http://team-gw-balance-bridge:18089";
+        proxy_pass $balance_bridge_upstream;
+        proxy_http_version 1.1;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 10s;
+        proxy_send_timeout 10s;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header Authorization $http_authorization;
+    }
+
+    location = /v1/user/balance {
+        set $balance_bridge_upstream "http://team-gw-balance-bridge:18089";
+        proxy_pass $balance_bridge_upstream;
+        proxy_http_version 1.1;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 10s;
+        proxy_send_timeout 10s;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header Authorization $http_authorization;
+    }
+
+    location / {
+        set $pool_app_upstream "{{POOL_UPSTREAM_URL}}";
+        proxy_pass $pool_app_upstream;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_connect_timeout 30s;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+    }
+}
