@@ -1,0 +1,108 @@
+diff --git a/src/rewards/shared/PromotionEligibility.ts b/src/rewards/shared/PromotionEligibility.ts
+--- a/src/rewards/shared/PromotionEligibility.ts
++++ b/src/rewards/shared/PromotionEligibility.ts
+@@ -3,6 +3,8 @@ import type { BasePromotion } from '../types/RewardsState'
+ const SKIPPED_OFFER_IDS: ReadonlySet<string> = new Set(
+     ['WW_Rewards_offerlist_500_points_202503', 'Gamification_Sapphire_DailyCheckIn'].map(id => id.toLowerCase())
+ )
+ 
++const BING_TRACKING_PARAMS = new Set(['form', 'ocid', 'publ', 'crea', 'pc', 'channel', 'mkt', 'cc', 'setlang'])
++
+ export function isPromotionComplete(promotion: BasePromotion | undefined): boolean {
+     return Boolean(
+@@ -25,7 +27,32 @@ export function isSkippedOffer(offerId: string | null | undefined, destination?:
+     }
+ }
+ 
++export function isBareBingSearchDestination(raw?: string | null): boolean {
++    if (!raw) return false
++
++    try {
++        const url = new URL(raw)
++        const isBingHost = /(^|\.)bing\.com$/i.test(url.hostname) && !/^rewards\.bing\.com$/i.test(url.hostname)
++        const isRootPath = url.pathname === '' || url.pathname === '/'
++        if (!isBingHost || !isRootPath) return false
++
++        for (const key of url.searchParams.keys()) {
++            if (!BING_TRACKING_PARAMS.has(key.toLowerCase())) return false
++        }
++        return true
++    } catch {
++        return false
++    }
++}
++
++export function isSearchBonusPromotion(promotion: BasePromotion): boolean {
++    if ((promotion.promotionType ?? '').toLowerCase() !== 'urlreward') return false
++    if (!(promotion.pointProgressMax > 0)) return false
++    return isBareBingSearchDestination(promotion.destinationUrl)
++}
++
+ export function isEligiblePromotion(promotion: BasePromotion, skipNonPointTasks: boolean): boolean {
+     if (isSkippedOffer(promotion.offerId, promotion.destinationUrl)) return false
++    if (isSearchBonusPromotion(promotion)) return false
+     if (promotion.complete || promotion.isHidden || promotion.exclusiveLockedFeatureStatus === 'locked') return false
+     if (!promotion.promotionType) return false
+diff --git a/src/rewards/shared/search/SearchBonus.ts b/src/rewards/shared/search/SearchBonus.ts
+--- a/src/rewards/shared/search/SearchBonus.ts
++++ b/src/rewards/shared/search/SearchBonus.ts
+@@ -1,15 +1,12 @@
+ import type { BasePromotion, RewardsDashboard } from '../../types/RewardsState'
+-import { isSkippedOffer } from '../PromotionEligibility'
++import { isSearchBonusPromotion, isSkippedOffer } from '../PromotionEligibility'
+ 
+-const BING_TRACKING_PARAMS = new Set(['form', 'ocid', 'publ', 'crea', 'pc', 'channel', 'mkt', 'cc', 'setlang'])
+-
+ export function findActiveSearchBonus(dashboard: RewardsDashboard): BasePromotion | undefined {
+     return searchBonusPools(dashboard).find(promotion => {
+         if (!promotion || promotion.complete || isSkippedOffer(promotion.offerId, promotion.destinationUrl))
+             return false
+         if (!(promotion.pointProgressMax > promotion.pointProgress)) return false
+-        if ((promotion.promotionType ?? '').toLowerCase() !== 'urlreward') return false
+-        return isBareBingSearchDestination(promotion.destinationUrl)
++        return isSearchBonusPromotion(promotion)
+     })
+ }
+ 
+@@ -25,21 +22,3 @@ function searchBonusPools(dashboard: RewardsDashboard): BasePromotion[] {
+         ...(dashboard.promotionalItems ?? [])
+     ]
+ }
+-
+-function isBareBingSearchDestination(raw?: string): boolean {
+-    if (!raw) return false
+-
+-    try {
+-        const url = new URL(raw)
+-        const isBingHost = /(^|\.)bing\.com$/i.test(url.hostname)
+-        const isRootPath = url.pathname === '' || url.pathname === '/'
+-        if (!isBingHost || !isRootPath) return false
+-
+-        for (const key of url.searchParams.keys()) {
+-            if (!BING_TRACKING_PARAMS.has(key.toLowerCase())) return false
+-        }
+-        return true
+-    } catch {
+-        return false
+-    }
+-}
+diff --git a/src/rewards/app/actions/OtherPromotions.ts b/src/rewards/app/actions/OtherPromotions.ts
+--- a/src/rewards/app/actions/OtherPromotions.ts
++++ b/src/rewards/app/actions/OtherPromotions.ts
+@@ -10,6 +10,6 @@ import { BaseActivity } from '../../shared/activities/BaseActivity'
+ import { activityResult, activityFailure, type ActivityResult } from '../../shared/ActivityResult'
+ import { pointDelta, pointValue } from '../../shared/PointAccounting'
+-import { isSkippedOffer } from '../../shared/PromotionEligibility'
++import { isBareBingSearchDestination, isSkippedOffer } from '../../shared/PromotionEligibility'
+ import { runTaskWithDelay } from '../../shared/TaskPacing'
+ import { URLs } from '../../../constants/urls'
+ 
+@@ -119,7 +119,8 @@ export class OtherPromotions extends BaseActivity {
+             if (attributes.hidden?.trim().toLowerCase() === 'true') return false
+             if ((attributes.promotional ?? attributes.isPromotional)?.trim().toLowerCase() === 'true') return false
+             if (attributes.type?.trim().toLowerCase() !== 'urlreward') return false
+             if (isSearchOnBingSaios(attributes)) return false
++            if (isBareBingSearchDestination(attributes.destination)) return false
+             return !isFutureDailySetDate(attributes.daily_set_date, today)
+         })
+ 

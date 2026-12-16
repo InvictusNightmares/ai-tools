@@ -29,6 +29,7 @@
 | `patches/0005-fix-rewards-page-parser-balance-and-claimable.patch` | 应用于 `bing_rewards/src/rewards/shared/parsers/{RewardsPageParser,NormalizeRewards}.ts` | 将显式 `"pointClaim": null` 正确解析为 `0`（消除 0 分可领时的 `claimable bonus unknown` 误报），并补充 `"balance"` 字段兼容 |
 | `patches/0006-allow-child-point-punchcards.patch` | 应用于 `bing_rewards/src/rewards/browser/actions/BrowserPunchCards.ts` | 桌面端放行父卡无徽章但子任务有积分的 Quest（如桌面 App 每周专属周卡），移动端跳过桌面 App 专属周卡避免空转 |
 | `patches/0007-reset-impit-pool-on-transport-error.patch` | 应用于 `bing_rewards/src/network/HttpClient.ts`、`AppPlatformClient.ts`、`OtherPromotions.ts` | 在 `Impit` 发生超时或传输层异常时重置连接池（消除 HTTP/2 静默半开导致同域名后续请求全部卡死），为安全 `GET` 保留重试预算，并将全超时校验明确报告为 `offer-verification-unavailable` |
+| `patches/0008-skip-search-bonus-in-promotions.patch` | 应用于 `bing_rewards/src/rewards/shared/PromotionEligibility.ts`、`shared/search/SearchBonus.ts`、`app/actions/OtherPromotions.ts` | 识别裸 `bing.com` 根路径的搜索加量活动（如 `ww_rewards_banner_search_april_202604`），在 `isEligiblePromotion`（覆盖 Flyout、`/earn`、`MorePromotions` 等）与 SAIOS `OtherPromotions` 中排除，避免将其误作点击领分卡反复空转致 `partial`，同时保持 `findActiveSearchBonus()` 正常可用 |
 | `ql_run.sh` | `/srv/agentbox/qinglong/data/scripts/bing_rewards/ql_run.sh` | 青龙定时任务入口（`task bing_rewards/ql_run.sh`），含代理环境变量兜底 |
 | `config.example.json` | `/srv/agentbox/qinglong/data/scripts/bing_rewards/config.json`（`0600`） | 9 个核心 worker + 最低风控慢速搜索参数（开启随机滚动/点击停留、自然词源，关闭无额度/空转项） |
 | `bing_rewards_notify.js` | `/srv/agentbox/qinglong/data/scripts/bing_rewards_notify.js` | 随机启动延迟、代理/凭据隔离、默认 `en-US` 与美西时区 `America/Los_Angeles` 对齐、精准错误诊断与合理 `partial` 退出码、连续天数统计、非致命飞书推送、`--dry-run` / `--login-setup` |
@@ -37,7 +38,7 @@
 
 ## 防风控与关键配置说明
 
-- **随机启动窗口**：青龙定时为 `0 7 * * *`（北京时间 07:00 触发，对应美西下午 `15:00 PST` / `16:00 PDT` 真人活跃时段并在跨日重置前收工），`bing_rewards_notify.js` 默认随机等待 `0–180` 分钟（覆盖 `07:00–10:00`），仅在显式传入 `--now`、`--login-setup` 或 `--dry-run` 时跳过随机等待。
+- **随机启动窗口**：青龙定时为 `5 8 * * *`（北京时间 08:05 触发，严格晚于 `00:00 UTC` / 北京时间 08:00 避免跨越每周专属周卡按 UTC 零点解锁的日界线，同时对应美西下午 `16:05 PST` / `17:05 PDT` 并在跨日重置前数小时收工），`bing_rewards_notify.js` 默认随机等待 `0–180` 分钟（覆盖 `08:05–11:05`），仅在显式传入 `--now`、`--login-setup` 或 `--dry-run` 时跳过随机等待。
 - **最低风控慢速节奏（严禁为图快缩短）**：`config.example.json` 保持 `rewardsMode: "browser"`、`clusters: 1`、`parallelSearching: false`、`clusterSearch: false`、`searchDelay: 6min–12min`、`readDelay: 6min–11min`、`searchResultVisitTime: 20sec`、`globalTimeout: "50sec"`、`continueOnBotWarning: false`、`ensureStreakProtection: true`、`autoClaimPunchcardRewards: true`；启用 `scrollRandomResults: true`、`clickRandomResults: true` 与多源自然词库（`["google", "local", "wikipedia", "rss.googleNews"]`）使每次搜索真实滚动并随机点击结果停留 20 秒；关闭美区新 3 级无独立额度的 `doMobileSearch`、额外加量搜索 `doBonusSearches` 以及已知空转/未投放的 `experimental.edgeBrowsing`、`doVisualSearch`、`doActivateSearchPerk`、`activities.searchOnBing`，保留 9 个核心 worker（含 `doPunchCards` 搭配补丁 `0006`）与 `activities.urlReward: true`。
 - **语言与时区对齐 + 精准结果判定**：
   - 若青龙环境变量未单独配置 `ACCOUNT_N_LANG_CODE`，`bing_rewards_notify.js` 默认回退为 `en-US`（与美区出口对齐，避免中英文混合卡片及 `zh-US` 隐藏活动）；子进程默认设置 `TZ=America/Los_Angeles`（可通过 `BING_REWARDS_TZ` 覆盖），使浏览器 `Intl.DateTimeFormat` 时区、`getTimezoneOffset` 及日切判定与美西出口 IP 保持一致（飞书推送时间仍显式按北京时间展示）。
@@ -78,6 +79,7 @@ git -C "$TARGET" apply /path/to/patches/0004-filter-other-promotions.patch
 git -C "$TARGET" apply /path/to/patches/0005-fix-rewards-page-parser-balance-and-claimable.patch
 git -C "$TARGET" apply /path/to/patches/0006-allow-child-point-punchcards.patch
 git -C "$TARGET" apply /path/to/patches/0007-reset-impit-pool-on-transport-error.patch
+git -C "$TARGET" apply /path/to/patches/0008-skip-search-bonus-in-promotions.patch
 mkdir -p "$TARGET/sessions" && chmod 700 "$TARGET/sessions"
 
 docker exec -w /ql/data/scripts/bing_rewards qinglong bash -lc '
@@ -102,9 +104,9 @@ docker exec -w /ql/data/scripts/bing_rewards qinglong bash -lc '
 
 定时任务配置：
 
-- 名称：`微软 Rewards（07:00–10:00 随机启动）`
+- 名称：`微软 Rewards（08:05–11:05 随机启动）`
 - 命令：`task bing_rewards/ql_run.sh`
-- 定时：`0 7 * * *`
+- 定时：`5 8 * * *`
 
 ### 4. 首次交互登录与日常验证
 

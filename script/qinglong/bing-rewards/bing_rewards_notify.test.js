@@ -537,3 +537,14 @@ test('patch 0007 resets Impit pool on transport errors, splits GET retry timeout
   assert.match(patch, /offer-verification-unavailable/);
   assert.match(patch, /retries: config\.method === 'GET' \? 1 : 0/);
 });
+
+test('patch 0008 skips search-bonus promotions in click eligibility and SAIOS while preserving findActiveSearchBonus', () => {
+  const patchPath = path.join(__dirname, 'patches', '0008-skip-search-bonus-in-promotions.patch');
+  const patch = fs.readFileSync(patchPath, 'utf8');
+  assert.match(patch, /export function isBareBingSearchDestination/);
+  assert.match(patch, /!\/\^rewards\\\.bing\\\.com\$\/i/);
+  assert.match(patch, /export function isSearchBonusPromotion/);
+  assert.match(patch, /if \(isSearchBonusPromotion\(promotion\)\) return false/);
+  assert.match(patch, /return isSearchBonusPromotion\(promotion\)/);
+  assert.match(patch, /if \(isBareBingSearchDestination\(attributes\.destination\)\) return false/);
+});
