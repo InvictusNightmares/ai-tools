@@ -3,9 +3,9 @@ services:
     image: {{POSTGRES_IMAGE}}
     container_name: team-gw-postgres
     restart: unless-stopped
-    mem_limit: 512m
-    memswap_limit: 768m
-    cpus: 0.75
+    mem_limit: {{PG_MEM_LIMIT}}
+    memswap_limit: {{PG_MEMSWAP_LIMIT}}
+    cpus: {{PG_CPUS}}
     pids_limit: 256
     environment:
       POSTGRES_USER: postgres
@@ -18,13 +18,13 @@ services:
     command:
       - postgres
       - -c
-      - shared_buffers=128MB
+      - shared_buffers={{PG_SHARED_BUFFERS}}
       - -c
       - work_mem=4MB
       - -c
       - maintenance_work_mem=64MB
       - -c
-      - max_connections=80
+      - max_connections={{PG_MAX_CONNECTIONS}}
       - -c
       - max_wal_size=256MB
     healthcheck:
@@ -44,9 +44,9 @@ services:
     image: {{REDIS_IMAGE}}
     container_name: team-gw-redis
     restart: unless-stopped
-    mem_limit: 128m
-    memswap_limit: 128m
-    cpus: 0.15
+    mem_limit: {{REDIS_MEM_LIMIT}}
+    memswap_limit: {{REDIS_MEM_LIMIT}}
+    cpus: {{REDIS_CPUS}}
     pids_limit: 64
     environment:
       REDISCLI_AUTH: ${REDIS_PASSWORD}
@@ -61,7 +61,7 @@ services:
       - --databases
       - "16"
       - --maxmemory
-      - 96mb
+      - {{REDIS_MAXMEMORY}}
       - --maxmemory-policy
       - allkeys-lru
     healthcheck:
@@ -81,9 +81,9 @@ services:
     image: {{NGINX_IMAGE}}
     container_name: team-gw-nginx
     restart: unless-stopped
-    mem_limit: 96m
-    memswap_limit: 96m
-    cpus: 1.0
+    mem_limit: {{NGINX_MEM_LIMIT}}
+    memswap_limit: {{NGINX_MEM_LIMIT}}
+    cpus: {{NGINX_CPUS}}
     pids_limit: 64
     environment:
       NGINX_ENTRYPOINT_WORKER_PROCESSES_AUTOTUNE: "1"

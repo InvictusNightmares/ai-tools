@@ -38,19 +38,37 @@ def save_state(root, st):
     common.write_json(state_path(root), st, mode=0o600)
 
 
-def api_compose(root, *args):
+def api_container_name(st):
+    return st.get('api_container_name') or 'team-gw-front-api'
+
+
+def api_compose_project(st):
+    return st.get('api_compose_project') or api_container_name(st)
+
+
+def admin_container_name(st, team):
+    prefix = st.get('admin_prefix') or ''
+    return '{}{}-admin-proxy'.format(prefix, team)
+
+
+def admin_compose_project(st, team):
+    prefix = st.get('admin_prefix') or ''
+    return 'team-admin-{}{}'.format(prefix, team)
+
+
+def api_compose(root, st, *args):
     api_dir = Path(root) / 'api'
     cmd = common.detect_compose_cmd() + [
-        '-p', 'team-gw-front-api',
+        '-p', api_compose_project(st),
         '-f', str(api_dir / 'docker-compose.yml'),
     ] + list(args)
     return common.run_cmd(cmd, timeout=180, cwd=api_dir)
 
 
-def admin_compose(root, team, *args):
+def admin_compose(root, st, team, *args):
     team_dir = Path(root) / 'teams' / team
     cmd = common.detect_compose_cmd() + [
-        '-p', 'team-admin-{}'.format(team),
+        '-p', admin_compose_project(st, team),
         '-f', str(team_dir / 'docker-compose.yml'),
     ] + list(args)
     return common.run_cmd(cmd, timeout=180, cwd=team_dir)
@@ -211,11 +229,18 @@ def cmd_init_front(args):
     if not placeholder.exists():
         common.atomic_write(placeholder, '# Placeholder so include team-*.inc always matches\n', mode=0o644)
 
+    instance_prefix = str(getattr(args, 'instance_prefix', '') or '').strip()
+    if instance_prefix:
+        instance_prefix = common.validate_team_name(instance_prefix)
+    api_cname = 'team-gw-front-api-{}'.format(instance_prefix) if instance_prefix else 'team-gw-front-api'
+    admin_prefix = '{}-'.format(instance_prefix) if instance_prefix else ''
+
     common.atomic_write(api_conf_dir / 'default.conf', render_api_main_conf(legacy_upstream), mode=0o644)
     common.atomic_write(
         api_dir / 'docker-compose.yml',
         common.render_template('front-api-compose.yml.tmpl', {
             'NGINX_IMAGE': args.nginx_image,
+            'API_CONTAINER_NAME': api_cname,
             'API_LISTEN_HOST': args.api_listen_host,
             'API_PORT': api_port,
         }),
@@ -229,6 +254,9 @@ def cmd_init_front(args):
         'dacs_host': dacs_host,
         'api_listen_host': args.api_listen_host,
         'api_port': api_port,
+        'api_container_name': api_cname,
+        'api_compose_project': api_cname,
+        'admin_prefix': admin_prefix,
         'admin_listen_host': args.admin_listen_host,
         'legacy_upstream': legacy_upstream,
         'nginx_image': args.nginx_image,
@@ -238,8 +266,8 @@ def cmd_init_front(args):
     save_state(root, st)
 
     if not args.render_only:
-        api_compose(root, 'up', '-d')
-        wait_healthy('team-gw-front-api', timeout_sec=60)
+        api_compose(root, st, 'up', '-d')
+        wait_healthy(api_container_name(st), timeout_sec=60)
 
     print('OK: initialized GPU front-proxy at {}'.format(root))
     print('  Shared API port : {}:{} (external={}, dacs={})'.format(args.api_listen_host, api_port, ext_host, dacs_host))
@@ -297,6 +325,7 @@ def cmd_attach(args):
         team_dir / 'docker-compose.yml',
         common.render_template('front-admin-compose.yml.tmpl', {
             'NGINX_IMAGE': st.get('nginx_image', common.DEFAULT_NGINX_IMAGE),
+            'ADMIN_CONTAINER_NAME': admin_container_name(st, team),
             'TEAM': team,
             'ADMIN_LISTEN_HOST': admin_listen_host,
             'ADMIN_PORT': admin_port,
@@ -306,15 +335,15 @@ def cmd_attach(args):
 
     if not args.render_only:
         try:
-            reload_nginx_container('team-gw-front-api')
+            reload_nginx_container(api_container_name(st))
         except Exception:
             if route_path.exists():
                 route_path.unlink()
             if upstream_path.exists():
                 upstream_path.unlink()
             raise
-        admin_compose(root, team, 'up', '-d')
-        wait_healthy('{}-admin-proxy'.format(team), timeout_sec=60)
+        admin_compose(root, st, team, 'up', '-d')
+        wait_healthy(admin_container_name(st, team), timeout_sec=60)
 
     st.setdefault('teams', {})[team] = {
         'team': team,
@@ -347,8 +376,8 @@ def cmd_verify(args):
     api_port = st['api_port']
     admin_port = info['admin_port']
 
-    wait_healthy('team-gw-front-api', timeout_sec=15)
-    wait_healthy('{}-admin-proxy'.format(team), timeout_sec=15)
+    wait_healthy(api_container_name(st), timeout_sec=15)
+    wait_healthy(admin_container_name(st, team), timeout_sec=15)
 
     # 1. /<team>/health -> 200 across mTLS
     rc, code, err = _curl_status(['--max-time', '15', 'http://127.0.0.1:{}/{}/health'.format(api_port, team)])
@@ -402,12 +431,12 @@ def cmd_update_upstream(args):
         common.atomic_write(route_path, render_team_route(team, info['sni']), mode=0o644)
         common.atomic_write(admin_conf, render_admin_nginx(team, info['sni'], up_host, up_port), mode=0o644)
         if not args.render_only:
-            reload_nginx_container('{}-admin-proxy'.format(team))
+            reload_nginx_container(admin_container_name(st, team))
         info['upstream_host'] = up_host
         info['upstream_port'] = int(up_port)
 
     if not args.render_only:
-        reload_nginx_container('team-gw-front-api')
+        reload_nginx_container(api_container_name(st))
     save_state(root, st)
     print('OK: updated upstream to {}:{} for teams: {}'.format(up_host, up_port, ', '.join(targets)))
 
@@ -421,7 +450,7 @@ def cmd_set_legacy_upstream(args):
     try:
         common.atomic_write(conf_path, render_api_main_conf(legacy), mode=0o644)
         if not args.render_only:
-            reload_nginx_container('team-gw-front-api')
+            reload_nginx_container(api_container_name(st))
     except Exception:
         common.atomic_write(conf_path, old_conf, mode=0o644)
         raise
@@ -449,8 +478,8 @@ def cmd_rotate_certs(args):
         common.replace_dir_contents(staging_dir, tls_dir)
         shutil.rmtree(str(staging_dir), ignore_errors=True)
         if not args.render_only:
-            reload_nginx_container('team-gw-front-api')
-            reload_nginx_container('{}-admin-proxy'.format(team))
+            reload_nginx_container(api_container_name(st))
+            reload_nginx_container(admin_container_name(st, team))
     except Exception:
         shutil.rmtree(str(staging_dir), ignore_errors=True)
         if backup_dir.exists():
@@ -495,8 +524,8 @@ def cmd_detach(args):
     if upstream_path.exists():
         upstream_path.unlink()
     if not args.render_only:
-        reload_nginx_container('team-gw-front-api')
-        admin_compose(root, team, 'down')
+        reload_nginx_container(api_container_name(st))
+        admin_compose(root, st, team, 'down')
 
     shutil.rmtree(str(root / 'teams' / team), ignore_errors=True)
     del st['teams'][team]
@@ -518,6 +547,7 @@ def build_parser():
     sp_init.add_argument('--dacs-host', required=True, help='DACS-whitelisted entry IP or hostname (DACS internal)')
     sp_init.add_argument('--api-port', type=int, default=DEFAULT_API_PORT, help='Shared API port (default: 4001; pass --allow-reserved when binding 4001)')
     sp_init.add_argument('--api-listen-host', default='0.0.0.0')
+    sp_init.add_argument('--instance-prefix', default='', help='Optional region/instance prefix (e.g. tokyo) to avoid container name collisions when co-hosting multiple API ports on one GPU')
     sp_init.add_argument('--admin-listen-host', default='0.0.0.0', help='Default bind host for per-team intranet admin ports')
     sp_init.add_argument('--legacy-upstream', default='', help='Optional fallback URL (e.g. http://host.docker.internal:14001) to keep old 4001 users online')
     sp_init.add_argument('--nginx-image', default=common.DEFAULT_NGINX_IMAGE)

@@ -1,7 +1,7 @@
 services:
   front-api:
     image: {{NGINX_IMAGE}}
-    container_name: team-gw-front-api
+    container_name: {{API_CONTAINER_NAME}}
     restart: unless-stopped
     network_mode: bridge
     mem_limit: 256m

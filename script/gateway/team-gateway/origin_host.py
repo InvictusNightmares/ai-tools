@@ -199,6 +199,16 @@ def cmd_init_host(args):
         'NGINX_IMAGE': args.nginx_image,
         'ORIGIN_LISTEN_HOST': args.listen_host,
         'ORIGIN_HTTPS_PORT': https_port,
+        'PG_MEM_LIMIT': args.pg_mem_limit,
+        'PG_MEMSWAP_LIMIT': args.pg_memswap_limit,
+        'PG_CPUS': args.pg_cpus,
+        'PG_SHARED_BUFFERS': args.pg_shared_buffers,
+        'PG_MAX_CONNECTIONS': args.pg_max_connections,
+        'REDIS_MEM_LIMIT': args.redis_mem_limit,
+        'REDIS_CPUS': args.redis_cpus,
+        'REDIS_MAXMEMORY': args.redis_maxmemory,
+        'NGINX_MEM_LIMIT': args.nginx_mem_limit,
+        'NGINX_CPUS': args.nginx_cpus,
     })
     common.atomic_write(root / 'docker-compose.yml', compose_text, mode=0o644)
 
@@ -786,6 +796,16 @@ def build_parser():
     sp_init.add_argument('--postgres-image', default=common.DEFAULT_POSTGRES_IMAGE)
     sp_init.add_argument('--redis-image', default=common.DEFAULT_REDIS_IMAGE)
     sp_init.add_argument('--nginx-image', default=common.DEFAULT_NGINX_IMAGE)
+    sp_init.add_argument('--pg-mem-limit', default='512m')
+    sp_init.add_argument('--pg-memswap-limit', default='768m')
+    sp_init.add_argument('--pg-cpus', default='0.75')
+    sp_init.add_argument('--pg-shared-buffers', default='128MB')
+    sp_init.add_argument('--pg-max-connections', type=int, default=80)
+    sp_init.add_argument('--redis-mem-limit', default='128m')
+    sp_init.add_argument('--redis-cpus', default='0.15')
+    sp_init.add_argument('--redis-maxmemory', default='96mb')
+    sp_init.add_argument('--nginx-mem-limit', default='96m')
+    sp_init.add_argument('--nginx-cpus', default='1.0')
     sp_init.add_argument('--ca-days', type=int, default=3650)
     sp_init.add_argument('--cert-days', type=int, default=730)
     sp_init.add_argument('--allow-reserved', action='store_true')

@@ -217,6 +217,54 @@ class TestHostAndFrontRender(unittest.TestCase):
             ecube_env = (origin_root / 'teams' / 'ecube' / '.env').read_text(encoding='utf-8')
             self.assertIn('REDIS_DB=1', ecube_env)
 
+    def test_multi_region_prefix_and_custom_infra_sizing(self):
+        with tempfile.TemporaryDirectory(prefix='tg-tokyo-') as tmp:
+            root = Path(tmp)
+            origin_root = root / 'origin-tokyo'
+            front_root = root / 'front-tokyo'
+
+            rc = origin_host.main([
+                'init-host', '--root', str(origin_root),
+                '--public-host', '203.0.113.20', '--https-port', '8443',
+                '--pg-mem-limit', '1024m', '--pg-memswap-limit', '1536m',
+                '--pg-cpus', '1.5', '--pg-shared-buffers', '256MB', '--pg-max-connections', '120',
+                '--redis-mem-limit', '192m', '--redis-cpus', '0.25', '--redis-maxmemory', '144mb',
+                '--nginx-mem-limit', '128m', '--nginx-cpus', '1.0',
+                '--render-only',
+            ])
+            self.assertEqual(rc, 0)
+            infra_yml = (origin_root / 'docker-compose.yml').read_text(encoding='utf-8')
+            self.assertIn('mem_limit: 1024m', infra_yml)
+            self.assertIn('max_connections=120', infra_yml)
+            self.assertIn('shared_buffers=256MB', infra_yml)
+            self.assertIn('--maxmemory\n      - 144mb', infra_yml)
+
+            rc = origin_host.main([
+                'add-team', '--root', str(origin_root), '--team', 'bd', '--render-only',
+            ])
+            self.assertEqual(rc, 0)
+
+            rc = front_proxy.main([
+                'init-front', '--root', str(front_root),
+                '--external-host', '198.51.100.16', '--dacs-host', '203.0.113.192',
+                '--api-port', '4000', '--allow-reserved',
+                '--instance-prefix', 'tokyo',
+                '--legacy-upstream', 'http://host.docker.internal:14000',
+                '--render-only',
+            ])
+            self.assertEqual(rc, 0)
+            api_compose = (front_root / 'api' / 'docker-compose.yml').read_text(encoding='utf-8')
+            self.assertIn('container_name: team-gw-front-api-tokyo', api_compose)
+
+            rc = front_proxy.main([
+                'attach', '--root', str(front_root),
+                '--handoff', str(origin_root / 'handoffs' / 'bd-front-handoff.tar.gz'),
+                '--admin-port', '4014', '--render-only',
+            ])
+            self.assertEqual(rc, 0)
+            admin_compose = (front_root / 'teams' / 'bd' / 'docker-compose.yml').read_text(encoding='utf-8')
+            self.assertIn('container_name: tokyo-bd-admin-proxy', admin_compose)
+
     def test_no_private_ips_or_secrets_in_tracked_files(self):
         ipv4_re = re.compile(r'\b(?:\d{1,3}\.){3}\d{1,3}\b')
         allowed_ips = {'0.0.0.0', '127.0.0.1', '127.0.0.11', '10.0.0.0', '172.16.0.0', '192.168.0.0'}

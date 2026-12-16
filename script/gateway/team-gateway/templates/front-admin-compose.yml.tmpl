@@ -1,7 +1,7 @@
 services:
   admin-proxy:
     image: {{NGINX_IMAGE}}
-    container_name: {{TEAM}}-admin-proxy
+    container_name: {{ADMIN_CONTAINER_NAME}}
     restart: unless-stopped
     network_mode: bridge
     mem_limit: 128m
