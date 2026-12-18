@@ -6,7 +6,8 @@
 | --- | --- |
 | [email_daily_report.py](daily/email_daily_report.py) | 定时任务入口，生成日报图片并发送邮件 |
 | [sub2api_daily_person_token_usage.py](daily/sub2api_daily_person_token_usage.py) | 查询两端数据、汇总人员和业务组用量；独立运行时可生成 Excel 并上传腾讯文档 |
-| [person_group_mapping.csv](daily/person_group_mapping.csv) | 服务器、Key ID、人员和业务组的映射 |
+| [person_name_aliases.csv](daily/person_name_aliases.csv) | 可选邮箱前缀到中文姓名的显示对照表（未登记新人自动兜底，不阻塞日报） |
+| [person_group_mapping.csv](daily/person_group_mapping.csv) | 历史单库时期的 Key 映射档案（多库架构下已不再强制依赖） |
 | [build_sub2api_daily_person_token_usage.mjs](daily/build_sub2api_daily_person_token_usage.mjs) | 手动 Excel 流程的构建器，邮件定时任务不调用 |
 | [ai-gateway-token-usage.cron.example](daily/ai-gateway-token-usage.cron.example) | GPU 服务器的 cron 配置示例 |
 | [.env.email.example](daily/.env.email.example) | 邮件配置模板 |
@@ -23,14 +24,13 @@
 
 邮件脚本调用同目录统计模块和人员映射，生成 PNG 日报后通过 SMTP 发送。该流程使用 Python、Pillow、中文字体以及两端 SSH 访问配置。
 
-## 当前统计口径
+## 当前统计口径（2026-12-18 多组独立库迁移后）
 
-- 美西查询 `sub2api-next-postgres` 容器中的 `sub2api_next` 数据库；东京仍查询 `sub2api-postgres` 中的 `sub2api`。数据库角色均为 `sub2api`。
-- 美西根据 `usage_logs.user_id` 关联个人账号，以账号姓名识别人，同一账号的多个 Key 合并统计。业务组统一叫 **研发**，不使用 ecube／dpad／wcan 或资源子组名。用户新建、删除或改名 Key 不需要补 CSV；历史用量继续按账本中的用户归属计算。
-- 东京及历史管理员名下的 Key 沿用 `person_group_mapping.csv`。原 `研发Codex` 仍显示为“研发”。同业务组、同名的跨节点人员继续合并；美西同名但不同账号分别统计，存在歧义时不将东京记录强行并入某个账号。
-- **张成继续不纳入统计**：美西按账号姓名排除其全部 Key，东京沿用 Key 姓名排除。`研发Claude` 业务组继续排除。三张邮件图片按节点、业务组和人员汇总。
-- 邮件总量表在东京、美西各自总量下面列出 **GPT 系列** 和 **DeepSeek** 的请求数、各类 Token 与实际费用，不拆分 GPT 的具体版本。按报表约定，GPT、Codex 和 Claude 均合并计入“GPT 系列”。邮件查询保留 Key／日期／模型粒度，再应用相同的人员及业务组排除规则；同人、同 Key 的不同模型不会增加人数或 Key 数。模型名称沿用原口径，依次取 `requested_model`、`model`、`upstream_model`；其他或缺失模型归入“其他”，仅有数据时显示。分类合计必须与节点总量一致，否则停止生成邮件。独立 Excel 查询仍使用原 Key／日期粒度。
-- 查询必须返回完整 CSV 表头与完整数据行。即使 SSH 返回退出码 0，空输出、Docker 报错或截断数据也视为失败；任一节点失败时，邮件任务不生成或发送日报。合法的零用量日期仍须有完整表头。
+- **多组独立数据源**：美西通过单条 SSH 连接查询 `team-gw-postgres` 中的 `sub2api_wcan`（`研发-wcan`）、`sub2api_dpad`（`研发-dpad`）、`sub2api_ecube`（`研发-ecube`）；东京通过单条 SSH 连接查询 `team-gw-postgres` 中的 `sub2api_bd`（`架构与大数据`）、`sub2api_iot`（`嵌入式`）、`sub2api_pm`（`产品`）、`sub2api_ops`（`端边与运营`）、`sub2api_qa`（`测试`）。两端内部中转用的 `sub2api_cn_model_pool` **不重复纳入汇总**，避免 DeepSeek 调用在业务库和国模池两边重复记账。
+- **自动按组归属**：8 个独立业务库天然对应 8 个业务组，不再依赖手动维护 `person_group_mapping.csv`。各组新增人员、新建/删除/改名 Key 均自动归入本组统计。
+- **人员识别与名称美化**：各组默认按 `usage_logs.user_id` 合并同一账号的多把 Key（兼容组内 `admin` 与 `user`）；对已知代建多名同事 Key 的管理员账号（美西 `ecube/guhouquan`、东京 `bd/liangbo01` 与 `iot/liuxiaolong`）按 `api_keys.name` 拆分至真实使用人，并在同组内自动与该同事的个人账号合并；对空用户名或纯拼音账号，通过可选的 `person_name_aliases.csv`（邮箱前缀 → 中文名）美化显示，未登记新人自动兜底使用原始用户名或邮箱前缀，绝不报错中断邮件。
+- **张成继续不纳入统计**：按姓名 `张成` 及邮箱前缀 `zhangcheng` 排除；`研发Claude` 排除规则继续保留。三张邮件图片按节点+模型汇总、8 个业务组和人员排行输出。
+- **模型汇总与严格失败兜底**：邮件总量表在东京、美西各自总量下面列出 **GPT 系列**（含 GPT、Codex、Claude）和 **DeepSeek** 的请求数、各类 Token 与实际费用；其他或缺失模型归入“其他”，仅有数据时显示。分类合计必须与节点总量一致，且每台机所有配置的小组库均须返回完整起止标记与完整 CSV 表头/行，任一库异常或截断均立即中止，不生成或发送误报邮件。
 
 修改统计代码时需同时同步 GPU 上的两个 Python 脚本，并在 cron 使用的同一把锁下替换，保留原文件以便恢复。部署前后对固定历史日期只读对账；使用 `--dry-run` 生成三张图片并检查姓名、分组、排除项和合计，不连接 SMTP。定时任务、邮件凭据和人员 CSV 无须随本次美西迁移调整；东京新增人员仍需补齐本地与 GPU 的人员 CSV 映射。
 

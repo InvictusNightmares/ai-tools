@@ -40,12 +40,14 @@ from sub2api_daily_person_token_usage import (
     ALWAYS_EXCLUDED_GROUPS,
     BUSINESS_GROUP_ALIASES,
     DEFAULT_MAPPING_FILE,
+    DEFAULT_NAME_ALIASES_FILE,
     MAPPING_SOURCE,
     PERSON_DEFINITION,
     SERVERS,
     build_reports,
     build_usage_sql,
     load_group_mapping,
+    load_name_aliases,
     query_server,
 )
 
@@ -109,6 +111,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--to", dest="end_date", metavar="YYYY-MM-DD")
     parser.add_argument("--timezone", default="Asia/Shanghai")
     parser.add_argument("--mapping-file", type=Path, default=DEFAULT_MAPPING_FILE)
+    parser.add_argument(
+        "--name-aliases-file", type=Path, default=DEFAULT_NAME_ALIASES_FILE
+    )
     parser.add_argument(
         "--config-file", type=Path, default=DEFAULT_EMAIL_CONFIG_FILE
     )
@@ -558,7 +563,7 @@ def _report_note(metadata: dict[str, Any], suffix: str = "") -> str:
     )
     return (
         f"统计范围: {metadata.get('from')} 至 {metadata.get('to')}；"
-        f"时区: {metadata.get('timezone')}；节点: {servers}；"
+        f"时区: {metadata.get('timezone')}；节点: {servers}（8个独立业务组，不含国模中转池）；"
         "Token 单位: ≥1,000,000 显示 M（百万），≥1,000,000,000 显示 B（十亿）"
         + suffix
     )
@@ -736,7 +741,7 @@ def render_report_images(payload: dict[str, Any], output_dir: Path) -> list[Path
             "含图片总 Token / Total+Image", "Actual Cost",
         ],
         rows=group_rows,
-        widths=[140, 150, 105, 135, 170, 180, 180, 220, 220, 200, 200, 180, 180, 220, 155],
+        widths=[140, 180, 105, 135, 170, 180, 180, 220, 220, 200, 200, 180, 180, 220, 155],
         numeric_columns=set(range(2, 15)),
         total_row=len(group_rows) - 1,
         output_path=group_path,
@@ -784,7 +789,7 @@ def render_report_images(payload: dict[str, Any], output_dir: Path) -> list[Path
             "含图片总 Token / Total+Image", "Actual Cost",
         ],
         rows=person_rows,
-        widths=[95, 135, 145, 145, 105, 135, 170, 180, 180, 220, 220, 200, 200, 180, 180, 220, 155],
+        widths=[95, 135, 175, 150, 105, 135, 170, 180, 180, 220, 220, 200, 200, 180, 180, 220, 155],
         numeric_columns=set(range(0, 1)) | set(range(4, 17)),
         total_row=len(person_rows) - 1,
         output_path=person_path,
@@ -869,7 +874,7 @@ def _metadata_payload(
     start_date: str,
     end_date: str,
     timezone: str,
-    mapping: dict[tuple[str, str], dict[str, str]],
+    name_aliases: dict[str, str],
     reports: dict[str, Any],
     results: dict[str, tuple[Any, list[dict[str, str]]]],
 ) -> dict[str, Any]:
@@ -880,13 +885,14 @@ def _metadata_payload(
         "excluded_people": ["张成"],
         "excluded_groups": list(ALWAYS_EXCLUDED_GROUPS),
         "group_aliases": BUSINESS_GROUP_ALIASES,
-        "mapping_key_count": len(mapping),
+        "mapping_key_count": len(name_aliases),
         "mapping_source": MAPPING_SOURCE,
         "person_definition": PERSON_DEFINITION,
         "servers": [
             {
                 "key": server.key,
                 "name": server.display_name,
+                "teams": [team.team_key for team in server.team_databases],
                 "status": "ok" if server.key in results else "error",
                 "key_daily_rows": len(results[server.key][1]) if server.key in results else 0,
             }
@@ -901,7 +907,7 @@ def main() -> int:
     args = parse_args()
     print(
         f"日报日期：{args.start_date} 至 {args.end_date}；"
-        f"时区：{args.timezone}；数据节点：美西、东京"
+        f"时区：{args.timezone}；数据节点：美西（3组）、东京（5组）"
     )
     try:
         config = load_email_config(
@@ -913,41 +919,52 @@ def main() -> int:
         print(f"读取邮件配置失败：{exc}", file=sys.stderr)
         return 1
 
-    mapping = load_group_mapping(args.mapping_file)
+    try:
+        name_aliases = load_name_aliases(getattr(args, "name_aliases_file", DEFAULT_NAME_ALIASES_FILE))
+    except (OSError, UnicodeError, RuntimeError) as exc:
+        print(f"读取中文姓名对照失败：{exc}", file=sys.stderr)
+        return 1
+
     servers = list(SERVERS.values())
     results: dict[str, tuple[Any, list[dict[str, str]]]] = {}
     errors: dict[str, str] = {}
-    from concurrent.futures import ThreadPoolExecutor, as_completed
-
-    with ThreadPoolExecutor(max_workers=len(servers)) as executor:
-        futures = {
-            executor.submit(
-                _query_with_retry, server,
-                build_usage_sql(
-                    args.start_date, args.end_date, args.timezone,
-                    ["张成"], server=server, group_by_model=True,
-                ),
-                args.timeout_seconds,
-            ): server
-            for server in servers
-        }
-        for future in as_completed(futures):
-            server = futures[future]
-            try:
-                completed_server, rows = future.result()
-                results[completed_server.key] = (completed_server, rows)
-                print(f"{completed_server.display_name}: {len(rows)} 条 Key-日期-模型汇总记录")
-            except Exception as exc:  # noqa: BLE001 - report the node and continue gathering.
-                errors[server.key] = str(exc)
-                print(f"{server.display_name}: 查询失败：{exc}", file=sys.stderr)
+    # Query regions sequentially (1 SSH session per region) to avoid tripping
+    # bastion concurrent-handshake rate limits.
+    for server in servers:
+        try:
+            script = build_usage_sql(
+                args.start_date,
+                args.end_date,
+                args.timezone,
+                ["张成"],
+                server=server,
+                group_by_model=True,
+            )
+            completed_server, rows = _query_with_retry(
+                server, script, args.timeout_seconds
+            )
+            results[completed_server.key] = (completed_server, rows)
+            print(
+                f"{completed_server.display_name}: {len(rows)} 条 Key-日期-模型汇总记录"
+                f"（{len(completed_server.team_databases)} 个小组库）"
+            )
+        except Exception as exc:  # noqa: BLE001 - report the node and continue gathering.
+            errors[server.key] = str(exc)
+            print(f"{server.display_name}: 查询失败：{exc}", file=sys.stderr)
 
     if errors:
         print("有服务器查询失败，不生成或发送邮件。", file=sys.stderr)
         return 1
 
-    reports = build_reports(results, mapping, set(ALWAYS_EXCLUDED_GROUPS))
+    reports = build_reports(
+        results,
+        {},
+        set(ALWAYS_EXCLUDED_GROUPS),
+        excluded_people={"张成"},
+        name_aliases=name_aliases,
+    )
     metadata = _metadata_payload(
-        args.start_date, args.end_date, args.timezone, mapping, reports, results
+        args.start_date, args.end_date, args.timezone, name_aliases, reports, results
     )
     payload = {
         "metadata": metadata,
@@ -958,8 +975,8 @@ def main() -> int:
         "key_daily": reports["key_daily"],
     }
     print(
-        f"业务映射：{len(mapping)} 条；未映射有用量 Key：{len(reports['unmapped'])}；"
-        f"名称差异：{len(reports['name_mismatches'])}"
+        f"中文姓名对照：{len(name_aliases)} 条；未映射有用量 Key：{len(reports['unmapped'])}；"
+        f"业务组数：{len(reports['per_group'])}；人员数：{len(reports['per_person'])}"
     )
 
     args.work_dir.mkdir(parents=True, exist_ok=True)
