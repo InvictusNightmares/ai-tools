@@ -548,3 +548,44 @@ test('patch 0008 skips search-bonus promotions in click eligibility and SAIOS wh
   assert.match(patch, /return isSearchBonusPromotion\(promotion\)/);
   assert.match(patch, /if \(isBareBingSearchDestination\(attributes\.destination\)\) return false/);
 });
+
+test('patch 0009 retries transient /earn navigation timeouts in LoginSession.finalize and notify classifies page.goto timeouts accurately', () => {
+  const patchPath = path.join(__dirname, 'patches', '0009-retry-login-earn-navigation.patch');
+  const patch = fs.readFileSync(patchPath, 'utf8');
+  assert.match(patch, /const EARN_NAVIGATION_ATTEMPTS = 3/);
+  assert.match(patch, /await this\.navigateToEarn\(page\)/);
+  assert.match(patch, /private async navigateToEarn\(page: Page\): Promise<void>/);
+  assert.match(patch, /'EARN-PAGE'/);
+
+  // Desktop fatal page.goto timeout right after "Successfully logged in" must be diagnosed as network failure, not login-setup.
+  const desktopNavTimeout = summarize(
+    [
+      '[2026-12-25T00:39:01.035Z] [[微软账号]] [INFO] DESKTOP [LOGIN] Successfully logged in',
+      '[2026-12-25T00:39:51.045Z] [[微软账号]] [ERROR] DESKTOP [LOGIN] Fatal error: page.goto: Timeout 50000ms exceeded.\\nCall log:\\n  - navigating to "https://rewards.bing.com/earn", waiting until "domcontentloaded"\\n',
+      '[2026-12-25T00:39:51.095Z] [[微软账号]] [ERROR] MAIN [FLOW] Account flow failed for [微软账号]: page.goto: Timeout 50000ms exceeded.',
+      '[2026-12-25T00:39:51.096Z] [[微软账号]] [ERROR] MAIN [ACCOUNT-END] Finished account: [微软账号] | pointsGained=unknown | previousBalance=0 | currentBalance=0 | durationSeconds=54 | status=failed | reason="page.goto: Timeout 50000ms exceeded." | activities: 0 completed, 0 incomplete, 0 unavailable, 0 not applicable',
+      '[2026-12-25T00:39:51.097Z] [[微软账号]] [WARN] MAIN [RUN-END] Completed all accounts | accountsProcessed=1 | pointsGained=unknown | previousBalance=0 | currentBalance=0 | runtimeMinutes=0.9 | status=partial',
+    ],
+    0,
+    null,
+  );
+  assert.equal(desktopNavTimeout.title, '微软 Rewards · 未完成');
+  assert.equal(desktopNavTimeout.exitCode, 1);
+  assert.match(desktopNavTimeout.message, /网页或网络访问失败/);
+  assert.doesNotMatch(desktopNavTimeout.message, /--login-setup/);
+
+  // Mobile fatal page.goto timeout after desktop completed 10 activities must also exit 1 with network diagnosis.
+  const mobileNavTimeout = summarize(
+    [
+      '[2026-12-23T05:53:00.223Z] [[微软账号]] [INFO] MOBILE [LOGIN] Successfully logged in',
+      '[2026-12-23T05:53:50.276Z] [[微软账号]] [ERROR] MOBILE [LOGIN] Fatal error: page.goto: Timeout 50000ms exceeded.',
+      '[2026-12-23T05:53:50.342Z] [[微软账号]] [ERROR] MAIN [ACCOUNT-END] Finished account: [微软账号] | pointsGained=unknown | previousBalance=12094 | currentBalance=12280 | durationSeconds=12027.4 | status=failed | reason="page.goto: Timeout 50000ms exceeded." | activities: 10 completed, 0 incomplete, 0 unavailable, 13 not applicable',
+      '[2026-12-23T05:53:50.343Z] [[微软账号]] [WARN] MAIN [RUN-END] Completed all accounts | accountsProcessed=1 | pointsGained=unknown | previousBalance=12094 | currentBalance=12280 | runtimeMinutes=200.5 | status=partial',
+    ],
+    0,
+    null,
+  );
+  assert.equal(mobileNavTimeout.exitCode, 1);
+  assert.match(mobileNavTimeout.message, /网页或网络访问失败/);
+  assert.doesNotMatch(mobileNavTimeout.message, /--login-setup/);
+});

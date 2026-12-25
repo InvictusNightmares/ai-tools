@@ -234,10 +234,24 @@ function diagnoseFailure(output, signal, accountResults = [], options = {}) {
   if (/Service rejected account access|\bHTTP\s+(?:401|403)\b/i.test(reasonsText)) {
     return '微软接口拒绝访问（HTTP 401/403），登录态可能失效或受限，请查看青龙任务日志。';
   }
-  if (
-    /LOGIN.*(?:错误|失败|未完成|timeout|failed|aborted)|Email-code authentication requires|TOTP secret is required|Recovery email is required|Passwordless authentication timeout|Bing sign-in failed|Could not verify the signed-in Bing session|No session cookies were captured after sign-in|OAuth browser flow failed|Email verification failed|Failed to acquire rewards context|authenticat.*(?:failed|timeout)|No accounts/i.test(
+  const hasExplicitAuthFailure =
+    /Email-code authentication requires|TOTP secret is required|Recovery email is required|Passwordless authentication timeout|Bing sign-in failed|Could not verify the signed-in Bing session|No session cookies were captured after sign-in|OAuth browser flow failed|Email verification failed|Failed to acquire rewards context|Login failed or aborted at state|Login timeout: exceeded maximum iterations|Login exceeded its 10-minute deadline|authenticat.*(?:failed|timeout)|No accounts/i.test(
       reasonsText,
-    )
+    );
+  const hasPageNavigationFailure =
+    /page\.goto:\s*(?:Timeout \d+ms exceeded|net::ERR_[A-Z0-9_]+)|Rewards earn page returned HTTP\s+[45]\d\d/i.test(
+      reasonsText,
+    );
+  if (
+    (!options.partial || accountResults.some(item => item.status === 'failed')) &&
+    hasPageNavigationFailure &&
+    !hasExplicitAuthFailure
+  ) {
+    return '网页或网络访问失败，请查看青龙任务日志。';
+  }
+  if (
+    hasExplicitAuthFailure ||
+    /LOGIN.*(?:错误|失败|未完成|timeout|failed|aborted)/i.test(reasonsText)
   ) {
     return '登录或账号验证未完成，请查看青龙任务日志（如需首次交互登录，请运行 --login-setup 并填入 QL_MS_LOGIN_INPUT）。';
   }

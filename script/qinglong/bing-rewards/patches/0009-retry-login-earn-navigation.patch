@@ -1,0 +1,68 @@
+diff --git a/src/browser/auth/LoginSession.ts b/src/browser/auth/LoginSession.ts
+--- a/src/browser/auth/LoginSession.ts
++++ b/src/browser/auth/LoginSession.ts
+@@ -58,6 +58,11 @@ export async function getBingSignInEvidence(page: Page, timeout: number): Promis
+         .catch(() => null)
+ }
+ 
++const EARN_NAVIGATION_ATTEMPTS = 3
++const RETRYABLE_EARN_STATUSES = new Set([408, 425, 500, 502, 503, 504])
++const RETRYABLE_EARN_NAVIGATION_ERROR_RE =
++    /Timeout \d+ms exceeded|net::ERR_(?:CONNECTION_RESET|CONNECTION_CLOSED|TIMED_OUT|NETWORK_CHANGED|HTTP2_PROTOCOL_ERROR|EMPTY_RESPONSE|ABORTED|PROXY_CONNECTION_FAILED|TUNNEL_CONNECTION_FAILED)/i
++
+ export class LoginSession {
+     constructor(
+         private readonly bot: BotContext,
+@@ -69,10 +74,7 @@ export class LoginSession {
+ 
+         const browserMode = this.bot.config.rewardsMode === 'browser' && !sessionOnly
+         if (browserMode) {
+-            await page.goto(URLs.rewards.earn, {
+-                waitUntil: 'domcontentloaded',
+-                timeout: browserTimeout(this.bot, 'navigation')
+-            })
++            await this.navigateToEarn(page)
+         } else {
+             await page.goto(REWARDS_BASE_URL, { waitUntil: 'domcontentloaded', timeout: 10000 }).catch(() => undefined)
+         }
+@@ -131,6 +133,40 @@ export class LoginSession {
+         this.bot.logger.debug(this.bot.isMobile, 'LOGIN', 'Login completed, session saved')
+     }
+ 
++    private async navigateToEarn(page: Page): Promise<void> {
++        const timeout = browserTimeout(this.bot, 'navigation')
++        for (let attempt = 1; attempt <= EARN_NAVIGATION_ATTEMPTS; attempt++) {
++            this.bot.signal.throwIfAborted()
++            try {
++                const response = await page.goto(URLs.rewards.earn, {
++                    waitUntil: 'domcontentloaded',
++                    timeout
++                })
++                if (response && RETRYABLE_EARN_STATUSES.has(response.status())) {
++                    throw Object.assign(new Error(`Rewards earn page returned HTTP ${response.status()}`), {
++                        retryable: true
++                    })
++                }
++                return
++            } catch (error) {
++                this.bot.signal.throwIfAborted()
++                const message = error instanceof Error ? error.message : String(error)
++                const retryable =
++                    (error as { retryable?: boolean })?.retryable === true ||
++                    (error as { name?: string })?.name === 'TimeoutError' ||
++                    RETRYABLE_EARN_NAVIGATION_ERROR_RE.test(message)
++                if (!retryable || page.isClosed() || attempt === EARN_NAVIGATION_ATTEMPTS) throw error
++                const retryDelay = 2000 * attempt
++                this.bot.logger.warn(
++                    this.bot.isMobile,
++                    'EARN-PAGE',
++                    `Page load failed | attempt=${attempt}/${EARN_NAVIGATION_ATTEMPTS} | retryInMs=${retryDelay} | reloading=${URLs.rewards.earn} | ${message.split(/\r?\n/, 1)[0]}`
++                )
++                await this.bot.utils.wait(retryDelay)
++            }
++        }
++    }
++
+     async verifyBingSession(page: Page, account: Account): Promise<boolean> {
+         const url = URLs.auth.bingSignIn
+         const loopMax = 5
