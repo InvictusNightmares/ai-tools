@@ -75,7 +75,7 @@ rule-providers:
 rules:
   # 手工确认的直连入口。必须置于广告规则前，避免上游宽泛规则误杀。
   - DOMAIN,invite.linuxdo.org,DIRECT
-  - DOMAIN,api.fable.loc.cc,PROXY
+  - DOMAIN-SUFFIX,fableve.com,DIRECT
   - DOMAIN-SUFFIX,fable.loc.cc,DIRECT
 
   # 国内规则库漏项
