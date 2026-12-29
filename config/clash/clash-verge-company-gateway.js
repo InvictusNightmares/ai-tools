@@ -10,6 +10,7 @@ function main(config) {
   };
 
   const LOCAL_RULES = [
+    "DOMAIN,jumpserver.spicrhdk.com,DIRECT",
     "DOMAIN-SUFFIX,rhecube.com,company-gateway",
     "DOMAIN-SUFFIX,spicrhdk.com,company-gateway",
     "IP-CIDR,192.168.64.16/32,company-gateway,no-resolve",
