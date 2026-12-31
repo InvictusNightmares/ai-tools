@@ -21,6 +21,12 @@ script/sub2api/token-usage/daily/email-runs/
 /doc/gateway/private/
 /script/gateway/sub2api-next/customer-passwords*.json
 
+# 2026 annual wrapped real data & build artifacts (keep demo fixture tracked only).
+/script/gateway/wrapped-2026/web/public/data/wrapped.json
+/script/gateway/wrapped-2026/web/dist/
+/script/gateway/wrapped-2026/output/
+/script/gateway/wrapped-2026/extra_team_mapping.local.csv
+
 # hw-coupon: 登录态与本地产物，不入库
 script/hw-coupon/cookie*.txt
 script/hw-coupon/stock_log.csv
