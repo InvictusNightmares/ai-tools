@@ -145,6 +145,11 @@ begin
       %w[US-Vless US-Hysteria2],
       %w[Auto SG-Vless US-Hysteria2 US-Vless US-Vless-SG-Hysteria2]
     ],
+    'main subscription with SG and ISP relays' => [
+      %w[US-Hysteria2 US-Vless SG-Vless US-Vless-SG-Hysteria2 US-Vless-ISP US-Vless-ISP-copy US-Vless-iOS],
+      %w[US-Vless US-Hysteria2],
+      %w[Auto SG-Vless US-Hysteria2 US-Vless US-Vless-ISP US-Vless-SG-Hysteria2]
+    ],
     'seven direct and relay nodes' => [
       %w[US-Hysteria2 US-Vless SG-Vless US-Hysteria2-SG-Hysteria2 US-Vless-SG-Hysteria2 US-Hysteria2-SG-Vless US-Vless-SG-Vless SG-Hysteria2 US-Vless-SG-Vless-copy unrelated-node],
       %w[US-Vless US-Hysteria2],
