@@ -1,0 +1,83 @@
+{
+  "log": {
+    "level": "warn",
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "tag": "remote",
+        "type": "https",
+        "server": "1.1.1.1",
+        "detour": "isp-exit"
+      }
+    ],
+    "final": "remote",
+    "strategy": "ipv4_only"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "interface_name": "tun0",
+      "address": [
+        "172.19.0.1/30"
+      ],
+      "auto_route": true,
+      "strict_route": true,
+      "stack": "gvisor",
+      "route_exclude_address": [
+        "127.0.0.0/8"
+      ]
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "vless",
+      "tag": "isp-exit",
+      "server": "<RELAY_IP>",
+      "server_port": 443,
+      "uuid": "<RELAY_UUID>",
+      "flow": "xtls-rprx-vision",
+      "network": "tcp",
+      "tls": {
+        "enabled": true,
+        "server_name": "<RELAY_SNI_HOST>",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "<RELAY_REALITY_PUBLIC_KEY>",
+          "short_id": "<RELAY_REALITY_SHORT_ID>"
+        }
+      }
+    }
+  ],
+  "route": {
+    "auto_detect_interface": true,
+    "default_mark": 666,
+    "default_domain_resolver": "remote",
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      },
+      {
+        "network": "udp",
+        "action": "reject"
+      },
+      {
+        "ip_cidr": [
+          "::/0"
+        ],
+        "action": "reject"
+      }
+    ],
+    "final": "isp-exit"
+  }
+}

@@ -1,0 +1,17 @@
+#!/usr/bin/with-contenv bash
+# Claude Box - Persistent Per-Instance Machine Identity
+# Generates a unique random 128-bit machine-id once per data volume and reuses it across restarts.
+set -euo pipefail
+
+MID_FILE="/config/.machine-id"
+if [ ! -s "$MID_FILE" ]; then
+  od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > "$MID_FILE"
+  printf '\n' >> "$MID_FILE"
+  chmod 600 "$MID_FILE"
+fi
+
+cp "$MID_FILE" /etc/machine-id
+mkdir -p /var/lib/dbus
+cp "$MID_FILE" /var/lib/dbus/machine-id
+chmod 444 /etc/machine-id /var/lib/dbus/machine-id
+echo "[init] Persistent machine-id applied"

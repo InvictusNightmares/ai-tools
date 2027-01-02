@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>local.claude-box-watchdog.{{INSTANCE_NAME}}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>{{REPO_DIR}}/scripts/watchdog.py</string>
+        <string>--instance-dir</string>
+        <string>{{INSTANCE_DIR}}</string>
+        <string>--loop</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:{{HOME_DIR}}/.orbstack/bin</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>{{INSTANCE_DIR}}/logs/watchdog.log</string>
+    <key>StandardErrorPath</key>
+    <string>{{INSTANCE_DIR}}/logs/watchdog.log</string>
+</dict>
+</plist>

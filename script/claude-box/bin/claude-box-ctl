@@ -1,0 +1,497 @@
+#!/usr/bin/env bash
+# Claude Box - Instance Lifecycle & Operations CLI
+# Subcommands:
+#   init [name] | list | verify-config | build | up [--unlock] | down | restart |
+#   open | desktop-url | unlock | status | audit | update |
+#   watchdog-start | watchdog-stop | watchdog-once
+set -euo pipefail
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.orbstack/bin:$PATH"
+
+CONFIG_ROOT="${CLAUDE_BOX_CONFIG_ROOT:-$HOME/.config/claude-box}"
+SCRIPT_DIR="$(cd "$(dirname "$(python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$0")")" && pwd)"
+REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+COMPOSE_FILE="${REPO_DIR}/docker/compose.yaml"
+UID_NUM="$(id -u)"
+
+die() {
+  echo "[claude-box-ctl] ERROR: $*" >&2
+  exit 1
+}
+
+verify_relay_route_output() {
+  local route_out="$1"
+  local iface
+  iface="$(awk '/^[[:space:]]*interface:[[:space:]]*/{print $2; exit}' <<<"$route_out" | tr '[:upper:]' '[:lower:]')"
+  [[ -n "$iface" ]] || return 1
+  case "$iface" in
+    utun*|tun*) return 1 ;;
+  esac
+  return 0
+}
+
+ensure_docker() {
+  command -v docker >/dev/null 2>&1 || die "docker CLI not found. Install & open OrbStack first (brew install --cask orbstack)."
+  docker info >/dev/null 2>&1 || die "Docker daemon is not running. Start OrbStack first."
+}
+
+INSTANCE=""
+resolve_instance() {
+  if [[ -n "$INSTANCE" ]]; then
+    return 0
+  fi
+  if [[ -f "${CONFIG_ROOT}/default-instance" ]]; then
+    INSTANCE="$(tr -d '[:space:]' < "${CONFIG_ROOT}/default-instance")"
+  fi
+  INSTANCE="${INSTANCE:-main}"
+}
+
+instance_paths() {
+  resolve_instance
+  INSTANCE_DIR="${CONFIG_ROOT}/instances/${INSTANCE}"
+  ENV_FILE="${INSTANCE_DIR}/instance.env"
+  SINGBOX_FILE="${INSTANCE_DIR}/sing-box.json"
+  RUNTIME_ENV="${INSTANCE_DIR}/runtime.env"
+  COMPOSE_OVERRIDE="${INSTANCE_DIR}/compose.override.yaml"
+  MOUNTS_TSV="${INSTANCE_DIR}/mounts.tsv"
+  PLIST_NAME="local.claude-box-watchdog.${INSTANCE}"
+  PLIST_DST="$HOME/Library/LaunchAgents/${PLIST_NAME}.plist"
+  if [[ "$INSTANCE" == "main" ]]; then
+    PROJECT_PREFIX="claude-box"
+  else
+    PROJECT_PREFIX="claude-box-${INSTANCE}"
+  fi
+  NET_CONTAINER="${PROJECT_PREFIX}-net"
+  DESKTOP_CONTAINER="${PROJECT_PREFIX}-desktop"
+}
+
+compose_run() {
+  local files=(-f "$COMPOSE_FILE")
+  if [[ -f "$COMPOSE_OVERRIDE" ]]; then
+    files+=(-f "$COMPOSE_OVERRIDE")
+  fi
+  docker compose -p "${PROJECT_PREFIX}" --env-file "$RUNTIME_ENV" "${files[@]}" "$@"
+}
+
+load_env() {
+  instance_paths
+  [[ -f "$ENV_FILE" ]] || die "Instance '${INSTANCE}' not found (${ENV_FILE}). Run: claude-box-ctl init ${INSTANCE}"
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+  RELAY_IP="${RELAY_IP:-}"
+  RELAY_PORT="${RELAY_PORT:-}"
+  EXPECTED_ISP_IP="${EXPECTED_ISP_IP:-}"
+  DESKTOP_PORT="${DESKTOP_PORT:-13000}"
+  if [[ "$INSTANCE" == "main" ]]; then
+    DATA_VOLUME="${DATA_VOLUME:-claude-box}"
+  else
+    DATA_VOLUME="${DATA_VOLUME:-claude-box-${INSTANCE}}"
+  fi
+  CODE_DIR="${CODE_DIR:-$HOME/Github/workspace}"
+  NET_IMAGE="${NET_IMAGE:-claude-box-net:arm64}"
+  DESKTOP_IMAGE="${DESKTOP_IMAGE:-claude-box-desktop:arm64}"
+}
+
+next_free_desktop_port() {
+  local port=13000
+  local used=""
+  if [[ -d "${CONFIG_ROOT}/instances" ]]; then
+    used="$(grep -h '^DESKTOP_PORT=' "${CONFIG_ROOT}"/instances/*/instance.env 2>/dev/null | sed -E 's/^DESKTOP_PORT="?([0-9]+)"?/\1/' || true)"
+  fi
+  while grep -qx "$port" <<<"$used"; do
+    port=$((port + 1))
+  done
+  printf '%s' "$port"
+}
+
+cmd_init() {
+  local target="${1:-main}"
+  [[ "$target" =~ ^[a-z0-9][a-z0-9_-]{0,23}$ ]] || die "Invalid instance name '${target}' (use lowercase a-z, 0-9, -, _)"
+  local inst_dir="${CONFIG_ROOT}/instances/${target}"
+  mkdir -p "${inst_dir}/logs"
+  chmod 700 "${CONFIG_ROOT}" "${CONFIG_ROOT}/instances" "${inst_dir}"
+
+  if [[ ! -f "${CONFIG_ROOT}/default-instance" ]]; then
+    printf '%s\n' "$target" > "${CONFIG_ROOT}/default-instance"
+  fi
+
+  local env_dst="${inst_dir}/instance.env"
+  local sb_dst="${inst_dir}/sing-box.json"
+
+  if [[ ! -f "$env_dst" ]]; then
+    local rand_host port vol_name
+    rand_host="$(/usr/bin/python3 "${REPO_DIR}/scripts/render-config.py" --gen-hostname)"
+    port="$(next_free_desktop_port)"
+    vol_name="claude-box-${target}"
+    [[ "$target" == "main" ]] && vol_name="claude-box"
+    sed \
+      -e "s/^INSTANCE_NAME=.*/INSTANCE_NAME=\"${target}\"/" \
+      -e "s/^BOX_HOSTNAME=.*/BOX_HOSTNAME=\"${rand_host}\"/" \
+      -e "s/^DESKTOP_PORT=.*/DESKTOP_PORT=\"${port}\"/" \
+      -e "s/^DATA_VOLUME=.*/DATA_VOLUME=\"${vol_name}\"/" \
+      "${REPO_DIR}/templates/instance.env.example" > "$env_dst"
+    chmod 600 "$env_dst"
+    echo "Created: ${env_dst} (hostname=${rand_host}, desktop_port=${port}, volume=${vol_name})"
+  else
+    chmod 600 "$env_dst"
+    echo "Kept existing: ${env_dst}"
+  fi
+
+  if [[ ! -f "$sb_dst" ]]; then
+    cp "${REPO_DIR}/templates/sing-box-single-hop.json.tmpl" "$sb_dst"
+    chmod 600 "$sb_dst"
+    echo "Created: ${sb_dst} (single-hop template; edit with your real relay params)"
+  else
+    chmod 600 "$sb_dst"
+    echo "Kept existing: ${sb_dst}"
+  fi
+
+  if [[ ! -d "$HOME/Github/workspace" ]]; then
+    mkdir -p "$HOME/Github/workspace"
+    echo "Created dedicated isolated workspace: $HOME/Github/workspace"
+  fi
+
+  echo
+  echo "Next steps for instance '${target}':"
+  echo "  1. Edit ${env_dst}  (fill RELAY_IP, RELAY_PORT, EXPECTED_ISP_IP; configure CODE_DIRS project mounts)"
+  echo "  2. Edit ${sb_dst}   (fill your real single-hop ISP relay server/port/uuid/reality fields)"
+  echo "  3. Add <RELAY_IP>/32 to Clash Verge -> Settings -> TUN -> route-exclude-address"
+  echo "  4. Run: claude-box-ctl verify-config -i ${target}"
+  echo "  5. Run: claude-box-ctl build -i ${target} && claude-box-ctl up -i ${target}"
+}
+
+cmd_list() {
+  local def=""
+  [[ -f "${CONFIG_ROOT}/default-instance" ]] && def="$(tr -d '[:space:]' < "${CONFIG_ROOT}/default-instance")"
+  if [[ ! -d "${CONFIG_ROOT}/instances" ]]; then
+    echo "No instances configured yet. Run: claude-box-ctl init main"
+    return 0
+  fi
+  printf '%-14s %-8s %-22s %-10s %s\n' "INSTANCE" "PORT" "HOSTNAME" "STATE" "DEFAULT"
+  for d in "${CONFIG_ROOT}"/instances/*; do
+    [[ -d "$d" && -f "$d/instance.env" ]] || continue
+    local name port host state mark
+    name="$(basename "$d")"
+    port="$(awk -F= '/^DESKTOP_PORT=/{gsub(/"/,"",$2); print $2}' "$d/instance.env")"
+    host="$(awk -F= '/^BOX_HOSTNAME=/{gsub(/"/,"",$2); print $2}' "$d/instance.env")"
+    state="stopped"
+    local pfx="claude-box-${name}"
+    [[ "$name" == "main" ]] && pfx="claude-box"
+    if command -v docker >/dev/null 2>&1 && [[ "$(docker inspect -f '{{.State.Running}}' "${pfx}-desktop" 2>/dev/null || true)" == "true" ]]; then
+      state="running"
+    fi
+    [[ -f "$d/watchdog.tripped" ]] && state="${state}(TRIPPED)"
+    mark=""
+    [[ "$name" == "$def" ]] && mark="*"
+    printf '%-14s %-8s %-22s %-10s %s\n' "$name" "$port" "$host" "$state" "$mark"
+  done
+}
+
+cmd_verify_config() {
+  load_env
+  /usr/bin/python3 "${REPO_DIR}/scripts/render-config.py" \
+    --instance-dir "$INSTANCE_DIR" \
+    --repo-dir "$REPO_DIR"
+
+  local route_out route_iface
+  route_out="$(/sbin/route -n get "$RELAY_IP" 2>&1 || true)"
+  route_iface="$(awk '/^[[:space:]]*interface:[[:space:]]*/{print $2; exit}' <<<"$route_out")"
+  if verify_relay_route_output "$route_out"; then
+    echo "Clash Verge TUN coexistence OK: ${RELAY_IP} routes via '${route_iface}'"
+  else
+    die "RELAY_IP (${RELAY_IP}) routes via '${route_iface:-none}' (TUN). Add '${RELAY_IP}/32' to Clash Verge -> Settings -> TUN -> route-exclude-address"
+  fi
+}
+
+cmd_build() {
+  local extra_args=("$@")
+  load_env
+  ensure_docker
+  /usr/bin/python3 "${REPO_DIR}/scripts/render-config.py" \
+    --instance-dir "$INSTANCE_DIR" \
+    --repo-dir "$REPO_DIR" \
+    --allow-placeholders \
+    --render >/dev/null
+  echo "Building pinned gateway (${NET_IMAGE}) and desktop (${DESKTOP_IMAGE}) images (platform=${CONTAINER_PLATFORM:-linux/arm64})..."
+  compose_run build ${extra_args[@]+"${extra_args[@]}"} net desktop
+  echo "Build complete."
+}
+
+cmd_watchdog_start() {
+  load_env
+  /usr/bin/python3 "${REPO_DIR}/scripts/render-config.py" \
+    --instance-dir "$INSTANCE_DIR" \
+    --repo-dir "$REPO_DIR" \
+    --render >/dev/null
+  mkdir -p "${INSTANCE_DIR}/logs" "$HOME/Library/LaunchAgents"
+  cp "${INSTANCE_DIR}/${PLIST_NAME}.plist" "$PLIST_DST"
+  launchctl bootout "gui/${UID_NUM}/${PLIST_NAME}" >/dev/null 2>&1 || true
+  launchctl bootstrap "gui/${UID_NUM}" "$PLIST_DST"
+  echo "Started watchdog LaunchAgent: ${PLIST_NAME}"
+}
+
+cmd_watchdog_stop() {
+  instance_paths
+  launchctl bootout "gui/${UID_NUM}/${PLIST_NAME}" >/dev/null 2>&1 || true
+  launchctl bootout "gui/${UID_NUM}" "$PLIST_DST" >/dev/null 2>&1 || true
+  echo "Stopped watchdog LaunchAgent: ${PLIST_NAME}"
+}
+
+cmd_unlock() {
+  instance_paths
+  if [[ -f "${INSTANCE_DIR}/watchdog.tripped" ]]; then
+    rm -f "${INSTANCE_DIR}/watchdog.tripped"
+    echo "Cleared watchdog circuit-breaker lock for instance '${INSTANCE}'."
+  else
+    echo "Instance '${INSTANCE}' is not tripped."
+  fi
+}
+
+cmd_up() {
+  local unlock="0"
+  if [[ "${1:-}" == "--unlock" ]]; then
+    unlock="1"
+  fi
+  load_env
+  ensure_docker
+
+  if [[ "$unlock" == "1" ]]; then
+    rm -f "${INSTANCE_DIR}/watchdog.tripped"
+  elif [[ -f "${INSTANCE_DIR}/watchdog.tripped" ]]; then
+    echo "Watchdog circuit breaker is TRIPPED:" >&2
+    cat "${INSTANCE_DIR}/watchdog.tripped" >&2
+    die "Confirm your ISP exit is healthy, then run: claude-box-ctl up --unlock -i ${INSTANCE}"
+  fi
+
+  cmd_verify_config
+  /usr/bin/python3 "${REPO_DIR}/scripts/render-config.py" \
+    --instance-dir "$INSTANCE_DIR" \
+    --repo-dir "$REPO_DIR" \
+    --render >/dev/null
+
+  [[ -f "$MOUNTS_TSV" ]] || die "Rendered mounts manifest missing: ${MOUNTS_TSV}"
+  local _mount_count=0
+  while IFS=$'\t' read -r _host_dir _cont_dir; do
+    [[ -n "${_host_dir}" && -n "${_cont_dir}" ]] || continue
+    [[ -d "${_host_dir}" ]] || die "Configured CODE_DIRS/CODE_DIR directory does not exist: ${_host_dir}"
+    _mount_count=$((_mount_count + 1))
+  done < "$MOUNTS_TSV"
+  [[ "$_mount_count" -gt 0 ]] || die "No code directories configured in ${ENV_FILE}"
+
+  # Ensure protected persistent data volume exists (external: true prevents accidental wipe)
+  if ! docker volume inspect "$DATA_VOLUME" >/dev/null 2>&1; then
+    docker volume create "$DATA_VOLUME" >/dev/null
+    echo "Created protected persistent volume: ${DATA_VOLUME}"
+  fi
+
+  # Build pinned images automatically if either image is not built yet
+  if ! docker image inspect "${NET_IMAGE}" >/dev/null 2>&1 || ! docker image inspect "${DESKTOP_IMAGE}" >/dev/null 2>&1; then
+    echo "Pinned container images not built yet; running initial build..."
+    cmd_build
+  fi
+
+  echo "Starting isolated containers (net + desktop) for instance '${INSTANCE}' (project: ${PROJECT_PREFIX})..."
+  compose_run up -d
+
+  echo "Waiting for sing-box tun0 and verifying ISP exit IP (${EXPECTED_ISP_IP})..."
+  local verified="0"
+  for _ in $(seq 1 15); do
+    if /usr/bin/python3 "${REPO_DIR}/scripts/watchdog.py" --instance-dir "$INSTANCE_DIR" --once --timeout 6 >/dev/null 2>&1; then
+      verified="1"
+      break
+    fi
+    sleep 2
+  done
+
+  if [[ "$verified" != "1" ]]; then
+    echo "FATAL: Exit IP failed to match EXPECTED_ISP_IP (${EXPECTED_ISP_IP}) after startup; tearing down fail-closed!" >&2
+    docker logs --tail 30 "$NET_CONTAINER" >&2 || true
+    compose_run stop || true
+    exit 1
+  fi
+
+  if docker exec "$DESKTOP_CONTAINER" test -f /run/claude-box-region-error 2>/dev/null; then
+    echo "FATAL: Container region lock reported an error; tearing down fail-closed!" >&2
+    docker exec "$DESKTOP_CONTAINER" cat /run/claude-box-region-error >&2 || true
+    compose_run stop || true
+    exit 1
+  fi
+
+  cmd_watchdog_start
+
+  echo
+  echo "Claude Box '${INSTANCE}' is UP and locked to ${EXPECTED_ISP_IP}."
+  echo "  Isolated Desktop (Claude Desktop / Auth Chromium): http://127.0.0.1:${DESKTOP_PORT}"
+  echo "  Native Ghostty CLI entrypoint:                     claude-box -i ${INSTANCE}"
+}
+
+cmd_down() {
+  instance_paths
+  ensure_docker
+  if [[ -f "$RUNTIME_ENV" ]]; then
+    compose_run stop || true
+  else
+    docker stop -t 5 "$DESKTOP_CONTAINER" "$NET_CONTAINER" >/dev/null 2>&1 || true
+  fi
+  echo "Stopped containers for instance '${INSTANCE}' (persistent volume preserved; watchdog idle)."
+}
+
+cmd_open() {
+  load_env
+  ensure_docker
+  [[ ! -f "${INSTANCE_DIR}/watchdog.tripped" ]] || die "Circuit breaker TRIPPED; verify ISP and run claude-box-ctl up --unlock"
+  [[ "$(docker inspect -f '{{.State.Running}}' "$DESKTOP_CONTAINER" 2>/dev/null || true)" == "true" ]] || \
+    die "Instance '${INSTANCE}' is not running. Start it with: claude-box-ctl up -i ${INSTANCE}"
+  /usr/bin/python3 "${REPO_DIR}/scripts/watchdog.py" --instance-dir "$INSTANCE_DIR" --once --timeout 8 >/dev/null 2>&1 || \
+    die "Exit IP verification failed before opening desktop!"
+  /usr/bin/open "http://127.0.0.1:${DESKTOP_PORT}"
+}
+
+cmd_status() {
+  load_env
+  echo "=== Claude Box Status (instance: ${INSTANCE}) ==="
+  echo "Instance dir:  ${INSTANCE_DIR}"
+  echo "Desktop URL:   http://127.0.0.1:${DESKTOP_PORT}"
+  echo "Data volume:   ${DATA_VOLUME}"
+  local cfg_mounts=""
+  cfg_mounts="$(/usr/bin/python3 "${REPO_DIR}/scripts/render-config.py" --instance-dir "$INSTANCE_DIR" --repo-dir "$REPO_DIR" --print-mounts 2>/dev/null || true)"
+  echo "Shared code:"
+  if [[ -n "$cfg_mounts" ]]; then
+    while IFS=$'\t' read -r _mh _mc; do
+      [[ -n "${_mh}" && -n "${_mc}" ]] || continue
+      echo "  ${_mh} -> ${_mc}"
+    done <<<"$cfg_mounts"
+    if [[ -f "$MOUNTS_TSV" ]]; then
+      local active_mounts
+      active_mounts="$(cat "$MOUNTS_TSV")"
+      if [[ "$cfg_mounts" != "$active_mounts" ]]; then
+        echo "  (instance.env mounts changed; run 'claude-box-ctl restart -i ${INSTANCE}' to apply)"
+      fi
+    fi
+  else
+    echo "  ${CODE_DIR} -> /workspace/code"
+  fi
+
+  echo -e "\n[1] Clash Verge TUN coexistence:"
+  if [[ -n "$RELAY_IP" && "$RELAY_IP" != *"<"* ]]; then
+    local route_out route_iface
+    route_out="$(/sbin/route -n get "$RELAY_IP" 2>&1 || true)"
+    route_iface="$(awk '/^[[:space:]]*interface:[[:space:]]*/{print $2; exit}' <<<"$route_out")"
+    if verify_relay_route_output "$route_out"; then
+      echo "  OK: ${RELAY_IP} routes via physical interface '${route_iface}'"
+    else
+      echo "  FAIL: ${RELAY_IP} routes via '${route_iface:-none}' (add ${RELAY_IP}/32 to Clash Verge route-exclude-address)"
+    fi
+  else
+    echo "  RELAY_IP not configured yet"
+  fi
+
+  echo -e "\n[2] Watchdog circuit breaker:"
+  if [[ -f "${INSTANCE_DIR}/watchdog.tripped" ]]; then
+    echo "  TRIPPED:"
+    sed 's/^/    /' "${INSTANCE_DIR}/watchdog.tripped"
+  else
+    echo "  OK (not tripped)"
+  fi
+  launchctl print "gui/${UID_NUM}/${PLIST_NAME}" 2>/dev/null | grep -E "state =|pid =" | sed 's/^/  /' || echo "  (watchdog LaunchAgent not loaded)"
+
+  echo -e "\n[3] Docker containers:"
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    for c in "$NET_CONTAINER" "$DESKTOP_CONTAINER"; do
+      local st
+      st="$(docker inspect -f '{{.State.Status}}' "$c" 2>/dev/null || echo 'not created')"
+      echo "  ${c}: ${st}"
+    done
+
+    if [[ "$(docker inspect -f '{{.State.Running}}' "$NET_CONTAINER" 2>/dev/null || true)" == "true" ]]; then
+      echo -e "\n[4] Active nftables kill-switch & sing-box version inside ${NET_CONTAINER}:"
+      docker exec "$NET_CONTAINER" sing-box version 2>/dev/null | head -n 1 | sed 's/^/  /' || true
+      docker exec "$NET_CONTAINER" nft list table inet claude_box_killswitch 2>/dev/null | sed 's/^/  /' || echo "  [MISSING!]"
+    fi
+
+    if [[ "$(docker inspect -f '{{.State.Running}}' "$DESKTOP_CONTAINER" 2>/dev/null || true)" == "true" ]]; then
+      echo -e "\n[5] Locked container region (/config/.region):"
+      docker exec "$DESKTOP_CONTAINER" cat /config/.region 2>/dev/null | sed 's/^/  /' || echo "  (not locked yet)"
+      echo -e "\n[6] Live exit IP probe:"
+      /usr/bin/python3 "${REPO_DIR}/scripts/watchdog.py" --instance-dir "$INSTANCE_DIR" --once --timeout 8 | sed 's/^/  /' || true
+    fi
+  else
+    echo "  Docker daemon not running (start OrbStack)"
+  fi
+}
+
+cmd_audit() {
+  instance_paths
+  ensure_docker
+  docker exec -u root "$DESKTOP_CONTAINER" /usr/local/bin/box-audit
+}
+
+cmd_update() {
+  instance_paths
+  ensure_docker
+  docker exec -it -u abc "$DESKTOP_CONTAINER" /usr/local/bin/box-update
+}
+
+# Parse global -i / --instance anywhere before or after subcommand
+SUBCMD=""
+ARGS=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -i|--instance)
+      [[ $# -ge 2 ]] || die "$1 requires an instance name"
+      INSTANCE="$2"; shift 2 ;;
+    *)
+      if [[ -z "$SUBCMD" ]]; then
+        SUBCMD="$1"
+      else
+        ARGS+=("$1")
+      fi
+      shift ;;
+  esac
+done
+
+case "$SUBCMD" in
+  init)           cmd_init "${ARGS[0]:-}" ;;
+  list)           cmd_list ;;
+  verify-config)  cmd_verify_config ;;
+  build)          cmd_build ${ARGS[@]+"${ARGS[@]}"} ;;
+  up)             cmd_up "${ARGS[0]:-}" ;;
+  down)           cmd_down ;;
+  restart)        cmd_down; cmd_up "${ARGS[0]:-}" ;;
+  open)           cmd_open ;;
+  desktop-url)    load_env; echo "http://127.0.0.1:${DESKTOP_PORT}" ;;
+  unlock)         cmd_unlock ;;
+  status)         cmd_status ;;
+  audit)          cmd_audit ;;
+  update)         cmd_update ;;
+  watchdog-start) cmd_watchdog_start ;;
+  watchdog-stop)  cmd_watchdog_stop ;;
+  watchdog-once)
+    instance_paths
+    /usr/bin/python3 "${REPO_DIR}/scripts/watchdog.py" --instance-dir "$INSTANCE_DIR" --once
+    ;;
+  *)
+    cat <<EOF
+Usage: claude-box-ctl <command> [-i <instance>]
+
+Commands:
+  init [name]      Initialize a new isolated instance (default: main)
+  list             List all instances and running status
+  verify-config    Validate instance.env, sing-box.json invariants & Clash Verge TUN route
+  build            Build the isolated arm64 desktop Docker image
+  up [--unlock]    Verify invariants, start net + desktop, confirm exit IP & start 60s watchdog
+  down             Stop containers (preserves persistent data volume)
+  restart          Stop and start containers
+  open             Verify exit IP and open isolated desktop in browser
+  desktop-url      Print http://127.0.0.1:<port> for this instance
+  unlock           Clear watchdog.tripped circuit-breaker lock after manual ISP verification
+  status           Show TUN coexistence, nftables kill-switch, watchdog, region lock & exit IP
+  audit            Run full in-container anti-leak & US-environment audit (box-audit)
+  update           Upgrade Claude Desktop, Claude Code CLI, and Chromium inside container
+  watchdog-start   Install and start the 60s continuous IP-drift watchdog LaunchAgent
+  watchdog-stop    Stop the watchdog LaunchAgent
+  watchdog-once    Run a single exit-IP verification probe
+EOF
+    exit 1
+    ;;
+esac

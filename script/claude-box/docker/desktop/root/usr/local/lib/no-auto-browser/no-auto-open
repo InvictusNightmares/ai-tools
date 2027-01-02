@@ -1,0 +1,24 @@
+#!/bin/bash
+# Claude Box - Manual Browser Open Guard
+# Prevents Claude Code CLI and Claude Desktop from auto-launching Chromium for OAuth.
+# Instead prints the URL to stderr, saves it to /tmp/last-auth-url.txt (0600), and copies
+# it to the X11 desktop clipboard so the user can open Browser (Auth) manually.
+
+if [ "${1:-}" = "--help" ]; then
+  exit 0
+fi
+
+url="${1:-}"
+if [ -n "$url" ]; then
+  printf '%s\n' "$url" >&2
+  printf '[claude-box] Auto browser open disabled; open this URL manually in Chromium.\n' >&2
+  if command -v xclip >/dev/null 2>&1; then
+    printf '%s' "$url" | DISPLAY="${DISPLAY:-:1}" XAUTHORITY="${XAUTHORITY:-/config/.XDG/Xauthority}" xclip -selection clipboard >/dev/null 2>&1 || true
+  fi
+  (
+    umask 077
+    printf '%s\n' "$url" > /tmp/last-auth-url.txt
+  ) 2>/dev/null || true
+fi
+
+exit 1

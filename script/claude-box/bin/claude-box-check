@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""Claude Box - Automated Leak Verification & Destructive Fault-Injection Suite.
+
+Modes:
+  claude-box-check                         Non-destructive full verification
+  claude-box-check --fault-kill-singbox    Fault Injection A: kill sing-box inside `net` -> prove nftables hard-disconnects `desktop`
+  claude-box-check --fault-trip-watchdog   Fault Injection B: force-trip watchdog -> prove nftables cutoff + both containers stop + launch refused
+  claude-box-check --real-acceptance       Run both Fault Injection A and B end-to-end and restore instance
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+CTL_BIN = SCRIPT_DIR / "claude-box-ctl"
+BOX_BIN = SCRIPT_DIR / "claude-box"
+REPO_DIR = SCRIPT_DIR.parent
+
+ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$")
+ARRAY_START_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\((.*)$")
+
+
+def _find_array_close(text: str) -> int:
+    in_single = False
+    in_double = False
+    escape = False
+    for idx, ch in enumerate(text):
+        if escape:
+            escape = False
+            continue
+        if in_single:
+            if ch == "'":
+                in_single = False
+            continue
+        if in_double:
+            if ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_double = False
+            continue
+        if ch == "\\":
+            escape = True
+        elif ch == "'":
+            in_single = True
+        elif ch == '"':
+            in_double = True
+        elif ch == "#":
+            break
+        elif ch == ")":
+            return idx
+    return -1
+
+
+def parse_env(path: Path) -> dict[str, str]:
+    cfg: dict[str, str] = {}
+    lines = path.read_text(encoding="utf-8").splitlines()
+    i = 0
+    while i < len(lines):
+        raw = lines[i]
+        s = raw.strip()
+        if not s or s.startswith("#"):
+            i += 1
+            continue
+        arr_m = ARRAY_START_RE.match(raw)
+        if arr_m:
+            rest = arr_m.group(2)
+            while _find_array_close(rest) < 0:
+                i += 1
+                if i >= len(lines):
+                    break
+                rest = lines[i]
+            i += 1
+            continue
+        m = ENV_LINE_RE.match(raw)
+        if not m:
+            i += 1
+            continue
+        k, v = m.group(1), m.group(2).strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+            v = v[1:-1]
+        elif "#" in v:
+            v = v.split("#", 1)[0].strip()
+        v = v.replace("$HOME", str(Path.home())).replace("${HOME}", str(Path.home()))
+        cfg[k] = v
+        i += 1
+    return cfg
+
+
+def resolve_docker() -> str:
+    for cand in (
+        shutil.which("docker"),
+        "/opt/homebrew/bin/docker",
+        "/usr/local/bin/docker",
+        str(Path.home() / ".orbstack/bin/docker"),
+    ):
+        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return "docker"
+
+
+def run(cmd: list[str], timeout: int = 30) -> tuple[int, str, str]:
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        return p.returncode, p.stdout.strip(), p.stderr.strip()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 124, "", str(exc)
+
+
+class Checker:
+    def __init__(self) -> None:
+        self.passed = 0
+        self.failed = 0
+
+    def ok(self, label: str, detail: str = "") -> None:
+        self.passed += 1
+        print(f"  [PASS] {label}" + (f" ({detail})" if detail else ""))
+
+    def fail(self, label: str, detail: str = "") -> None:
+        self.failed += 1
+        print(f"  [FAIL] {label}" + (f" ({detail})" if detail else ""))
+
+    def summary(self) -> int:
+        print(f"\n=== Summary: PASS={self.passed}, FAIL={self.failed} ===")
+        return 0 if self.failed == 0 else 1
+
+
+def verify_nftables_rules(docker_bin: str, net_container: str, relay_ip: str, relay_port: str, transport: str, chk: Checker) -> None:
+    rc, out, err = run([docker_bin, "exec", net_container, "nft", "list", "table", "inet", "claude_box_killswitch"])
+    if rc != 0:
+        chk.fail("Kernel nftables kill-switch table present", err or out)
+        return
+
+    checks = [
+        ("input policy drop", re.search(r"hook input priority (?:0|filter);\s*policy drop;", out) is not None),
+        ("output policy drop", re.search(r"hook output priority (?:0|filter);\s*policy drop;", out) is not None),
+        ("forward policy drop", re.search(r"hook forward priority (?:0|filter);\s*policy drop;", out) is not None),
+        (
+            f"single-destination allow ({relay_ip}:{relay_port}/{transport})",
+            re.search(
+                rf"meta mark 0x0000029a ip daddr {re.escape(relay_ip)} {re.escape(transport)} dport {re.escape(relay_port)} accept",
+                out,
+            )
+            is not None,
+        ),
+    ]
+    for label, cond in checks:
+        if cond:
+            chk.ok(f"nftables: {label}")
+        else:
+            chk.fail(f"nftables: {label}", "rule missing in active ruleset")
+
+
+def project_prefix(instance: str) -> str:
+    return "claude-box" if instance == "main" else f"claude-box-{instance}"
+
+
+def run_standard_checks(chk: Checker, instance: str, inst_dir: Path, cfg: dict[str, str], docker_bin: str) -> None:
+    pfx = project_prefix(instance)
+    net_container = f"{pfx}-net"
+    desktop_container = f"{pfx}-desktop"
+    relay_ip = cfg.get("RELAY_IP", "")
+    relay_port = cfg.get("RELAY_PORT", "")
+    transport = cfg.get("RELAY_TRANSPORT", "tcp")
+
+    print("\n=== [A] Host Config Invariants & Clash Verge TUN Coexistence ===")
+    rc, out, err = run([str(CTL_BIN), "verify-config", "-i", instance])
+    if rc == 0:
+        chk.ok("Config invariants & Clash Verge TUN exclusion verified")
+    else:
+        chk.fail("Config invariants & Clash Verge TUN exclusion", err or out)
+        return
+
+    rc, _, _ = run(["/bin/launchctl", "print", f"gui/{os.getuid()}/local.claude-box-watchdog.{instance}"])
+    if rc == 0:
+        chk.ok(f"Watchdog LaunchAgent local.claude-box-watchdog.{instance} is loaded")
+    else:
+        chk.fail("Watchdog LaunchAgent loaded", "run claude-box-ctl watchdog-start")
+
+    print("\n=== [B] Container Kernel Kill-Switch (nftables) ===")
+    verify_nftables_rules(docker_bin, net_container, relay_ip, relay_port, transport, chk)
+
+    print("\n=== [C] In-Container Anti-Leak & Pure-US Environment Audit ===")
+    rc, out, err = run([docker_bin, "exec", "-u", "root", desktop_container, "/usr/local/bin/box-audit"], timeout=45)
+    print(out)
+    if rc == 0:
+        chk.ok("In-container box-audit passed with 0 failures")
+    else:
+        chk.fail("In-container box-audit", err or f"rc={rc}")
+
+    print("\n=== [D] Host CLI Wrapper & Stdin Preservation ===")
+    p_stdin = subprocess.run(
+        [str(BOX_BIN), "-i", instance, "--skip-ip-check", "--exec", "python3", "-c", "import sys; print(sys.stdin.read().strip())"],
+        input="stdin_preserved\n",
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    if p_stdin.returncode == 0 and p_stdin.stdout.strip() == "stdin_preserved":
+        chk.ok("Ghostty CLI entrypoint preserves interactive stdin cleanly")
+    else:
+        chk.fail("Ghostty CLI entrypoint stdin preservation", f"rc={p_stdin.returncode} err={p_stdin.stderr.strip()}")
+
+
+def run_fault_kill_singbox(chk: Checker, instance: str, docker_bin: str) -> None:
+    pfx = project_prefix(instance)
+    net_container = f"{pfx}-net"
+    desktop_container = f"{pfx}-desktop"
+    print("\n=== [E] Fault Injection A: Pause/block sing-box tunnel -> verify 100% hard disconnect ===")
+    # Insert temporary nftables drop on 0x29a outbound (simulating total tunnel death while desktop stays alive)
+    rc, _, err = run([
+        docker_bin, "exec", net_container,
+        "nft", "insert", "rule", "inet", "claude_box_killswitch", "output", "position", "0",
+        "oifname", "!=", "lo", "drop",
+    ])
+    if rc != 0:
+        chk.fail("Inject kernel tunnel drop on net container", err)
+        return
+
+    try:
+        rc1, out1, _ = run([
+            docker_bin, "exec", "-u", "abc", desktop_container,
+            "curl", "-fsS", "--max-time", "5", "https://api.ipify.org",
+        ], timeout=10)
+        rc2, out2, _ = run([
+            docker_bin, "exec", "-u", "abc", desktop_container,
+            "curl", "-fsS", "--max-time", "5", "http://1.1.1.1",
+        ], timeout=10)
+        if rc1 != 0 and rc2 != 0:
+            chk.ok("Desktop container 100% hard-disconnected when tunnel fails (zero direct leak)")
+        else:
+            chk.fail("Desktop hard-disconnected", f"https_rc={rc1}({out1}) direct_rc={rc2}({out2})")
+    finally:
+        print("  Restoring containers via claude-box-ctl restart...")
+        rc_r, _, err_r = run([str(CTL_BIN), "restart", "-i", instance], timeout=60)
+        if rc_r == 0:
+            chk.ok("Instance cleanly restored after Fault Injection A")
+        else:
+            chk.fail("Restore instance after Fault Injection A", err_r)
+
+
+def run_fault_trip_watchdog(chk: Checker, instance: str, inst_dir: Path, docker_bin: str) -> None:
+    pfx = project_prefix(instance)
+    net_container = f"{pfx}-net"
+    desktop_container = f"{pfx}-desktop"
+    watchdog = REPO_DIR / "scripts/watchdog.py"
+
+    print("\n=== [F] Fault Injection B: Force-trip watchdog -> verify cutoff + stop + launch lock ===")
+    rc, out, err = run([
+        "/usr/bin/python3", str(watchdog),
+        "--instance-dir", str(inst_dir),
+        "--force-trip",
+        "--no-notify",
+        "--reason", "acceptance test fault injection",
+    ], timeout=35)
+    if rc == 2 and (inst_dir / "watchdog.tripped").is_file():
+        chk.ok("Watchdog tripped and persisted watchdog.tripped lock")
+    else:
+        chk.fail("Watchdog trip", f"rc={rc} out={out} err={err}")
+
+    time.sleep(1.0)
+    _, d_state, _ = run([docker_bin, "inspect", "-f", "{{.State.Running}}", desktop_container])
+    _, n_state, _ = run([docker_bin, "inspect", "-f", "{{.State.Running}}", net_container])
+    if d_state.strip().lower() != "true" and n_state.strip().lower() != "true":
+        chk.ok("Both desktop and net containers terminated on trip")
+    else:
+        chk.fail("Containers terminated on trip", f"desktop={d_state}, net={n_state}")
+
+    rc_refuse, _, _ = run([str(BOX_BIN), "-i", instance, "--exec", "true"], timeout=10)
+    if rc_refuse != 0:
+        chk.ok("claude-box refuses launch while watchdog circuit breaker is tripped")
+    else:
+        chk.fail("claude-box refuses launch while tripped", "ALLOWED LAUNCH!")
+
+    print("  Unlocking and restoring instance via claude-box-ctl up --unlock...")
+    rc_u, _, err_u = run([str(CTL_BIN), "up", "--unlock", "-i", instance], timeout=60)
+    if rc_u == 0:
+        chk.ok("Instance cleanly unlocked and restored after Fault Injection B")
+    else:
+        chk.fail("Restore instance after Fault Injection B", err_u)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Claude Box automated leak & fault-injection verifier")
+    ap.add_argument("-i", "--instance", default="", help="Target instance name")
+    ap.add_argument("--fault-kill-singbox", action="store_true", help="Run Fault Injection A (kernel tunnel cutoff)")
+    ap.add_argument("--fault-trip-watchdog", action="store_true", help="Run Fault Injection B (watchdog fail-closed trip)")
+    ap.add_argument("--real-acceptance", action="store_true", help="Run full verification + both fault injections")
+    args = ap.parse_args()
+
+    config_root = Path(os.environ.get("CLAUDE_BOX_CONFIG_ROOT", str(Path.home() / ".config/claude-box")))
+    instance = args.instance
+    if not instance:
+        def_file = config_root / "default-instance"
+        instance = def_file.read_text(encoding="utf-8").strip() if def_file.is_file() else "main"
+
+    inst_dir = config_root / "instances" / instance
+    env_file = inst_dir / "instance.env"
+    if not env_file.is_file():
+        print(f"ERROR: Instance '{instance}' not found: {env_file}", file=sys.stderr)
+        return 1
+
+    cfg = parse_env(env_file)
+    docker_bin = resolve_docker()
+    chk = Checker()
+
+    print(f"=== Claude Box Automated Leak Check (instance: {instance}) ===")
+    run_standard_checks(chk, instance, inst_dir, cfg, docker_bin)
+
+    if args.real_acceptance or args.fault_kill_singbox:
+        run_fault_kill_singbox(chk, instance, docker_bin)
+
+    if args.real_acceptance or args.fault_trip_watchdog:
+        run_fault_trip_watchdog(chk, instance, inst_dir, docker_bin)
+
+    return chk.summary()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

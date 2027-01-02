@@ -1,0 +1,23 @@
+#!/bin/bash
+# Claude Box - Manual In-Container Software Upgrade (Claude Desktop, Claude Code CLI, Browser)
+set -euo pipefail
+
+echo "=== [1/3] Updating apt packages (claude-desktop & browser) ==="
+sudo apt-get update
+sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade claude-desktop || true
+if dpkg -s google-chrome-stable >/dev/null 2>&1; then
+  sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade google-chrome-stable || true
+elif dpkg -s chromium >/dev/null 2>&1; then
+  sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade chromium || true
+fi
+
+echo "=== [2/3] Updating official Claude Code CLI ==="
+if [ -x /config/.local/bin/claude ]; then
+  /usr/local/bin/claude-cli-entry --exec /config/.local/bin/claude update || true
+else
+  /usr/local/bin/claude-cli-entry --install
+fi
+
+echo "=== [3/3] Cleanup ==="
+sudo apt-get clean
+echo "Upgrade complete."

@@ -1,0 +1,116 @@
+# Claude Box - Isolated Dual-Container Architecture (net + desktop)
+# Standard Docker Compose (works with OrbStack, Colima, and Docker Desktop).
+# All private values are injected from ~/.config/claude-box/instances/<name>/runtime.env.
+
+services:
+  net:
+    build:
+      context: ./net
+      args:
+        SINGBOX_BASE_IMAGE: ${SINGBOX_BASE_IMAGE:-ghcr.io/sagernet/sing-box:v1.14.13@sha256:1a70a8100855b246cbb83194608c3f00053a534b22e0de1e0447a9e7422dc2c6}
+        HTTP_PROXY: ${BUILD_HTTP_PROXY:-}
+        HTTPS_PROXY: ${BUILD_HTTP_PROXY:-}
+        http_proxy: ${BUILD_HTTP_PROXY:-}
+        https_proxy: ${BUILD_HTTP_PROXY:-}
+        NO_PROXY: localhost,127.0.0.1,::1
+        no_proxy: localhost,127.0.0.1,::1
+    image: ${NET_IMAGE:-claude-box-net:arm64}
+    platform: ${CONTAINER_PLATFORM:-linux/arm64}
+    container_name: ${PROJECT_PREFIX:?PROJECT_PREFIX required}-net
+    # Moby/Docker forbids setting `hostname` on a service with `network_mode: service:net`
+    # (`conflicting options: hostname and the network mode`). Although `desktop` has its own
+    # UTS namespace, Moby explicitly copies `net`'s Config.Hostname & HostnamePath onto `desktop`
+    # (moby/moby daemon/container_operations.go + daemon/oci_linux.go). `box-audit` verifies the
+    # resulting runtime hostname inside `desktop` against BOX_EXPECTED_HOSTNAME.
+    hostname: ${BOX_HOSTNAME:?BOX_HOSTNAME required}
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      RELAY_IP: ${RELAY_IP:?RELAY_IP required}
+      RELAY_PORT: ${RELAY_PORT:?RELAY_PORT required}
+      RELAY_TRANSPORT: ${RELAY_TRANSPORT:-tcp}
+      DESKTOP_INTERNAL_PORT: "3000"
+    volumes:
+      - ${SINGBOX_CONFIG:?SINGBOX_CONFIG required}:/etc/sing-box/config.json:ro
+      - ./net/resolv.conf:/etc/resolv.conf:ro
+      - ./net/net-entrypoint.sh:/usr/local/bin/net-entrypoint.sh:ro
+    entrypoint: ["/bin/sh", "/usr/local/bin/net-entrypoint.sh"]
+    command: ["run", "-c", "/etc/sing-box/config.json"]
+    ports:
+      - "127.0.0.1:${DESKTOP_PORT:-13000}:3000"
+    restart: "no"
+
+  desktop:
+    build:
+      context: ./desktop
+      args:
+        BASE_IMAGE: ${WEBTOP_BASE_IMAGE:-lscr.io/linuxserver/webtop:debian-xfce-51e92fb6-ls231@sha256:a7c5bbc1e58740703f8cd317eaa3a2b019d611f9c99520c7928752a36ec48531}
+        HTTP_PROXY: ${BUILD_HTTP_PROXY:-}
+        HTTPS_PROXY: ${BUILD_HTTP_PROXY:-}
+        http_proxy: ${BUILD_HTTP_PROXY:-}
+        https_proxy: ${BUILD_HTTP_PROXY:-}
+        NO_PROXY: localhost,127.0.0.1,::1
+        no_proxy: localhost,127.0.0.1,::1
+    image: ${DESKTOP_IMAGE:-claude-box-desktop:arm64}
+    platform: ${CONTAINER_PLATFORM:-linux/arm64}
+    container_name: ${PROJECT_PREFIX:?PROJECT_PREFIX required}-desktop
+    network_mode: "service:net"
+    # Minimal Moby-derived SCMP_ACT_ERRNO seccomp profile allowing unprivileged user-namespace
+    # creation (clone/clone3/unshare/setns/chroot) so Chromium and Claude Desktop run WITH their
+    # inner sandbox enabled (no --no-sandbox, no CAP_SYS_ADMIN, no seccomp=unconfined).
+    security_opt:
+      - seccomp=./desktop/seccomp-chromium.json
+    depends_on:
+      - net
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      # Region & identity verification parameters (stripped from user session by startwm.sh / claude-cli-entry)
+      BOX_EXPECTED_IP: ${EXPECTED_ISP_IP:-}
+      BOX_EXPECTED_HOSTNAME: ${BOX_HOSTNAME:?BOX_HOSTNAME required}
+      BOX_LOCK_COUNTRY: ${LOCK_COUNTRY:-auto}
+      BOX_LOCK_TZ: ${LOCK_TZ:-auto}
+      BOX_LOCK_CITY: ${LOCK_CITY:-}
+      BOX_LOCK_LANG: ${LOCK_LANG:-auto}
+      # Display & Selkies streaming parameters (stripped from user session by startwm.sh)
+      TZ: America/Los_Angeles
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
+      LANGUAGE: en_US:en
+      TITLE: Desktop
+      GDK_SCALE: ${BOX_SCALE:-2}
+      QT_SCALE_FACTOR: ${BOX_SCALE:-2}
+      SELKIES_USE_CSS_SCALING: "false"
+      SELKIES_SCALING_DPI: "96"
+      SELKIES_USE_BROWSER_CURSORS: "true"
+      SELKIES_ENCODER: "h264enc,jpeg"
+      SELKIES_VIDEO_CRF: "${BOX_VIDEO_CRF:-18},5-50"
+      SELKIES_VIDEO_PAINTOVER_CRF: "10,5-50"
+      SELKIES_USE_PAINT_OVER_QUALITY: "true"
+      SELKIES_VIDEO_FULLCOLOR: "false"
+      SELKIES_JPEG_QUALITY: "90,1-100"
+      SELKIES_PAINT_OVER_JPEG_QUALITY: "100,1-100"
+      SELKIES_CPU_ENCODE_THREADING: "true"
+      SELKIES_FRAMERATE: "${BOX_FPS:-60},8-120"
+      SELKIES_ENABLE_CLIPBOARD: "true"
+      SELKIES_CLIPBOARD_SEAMLESS: "true"
+      SELKIES_ENABLE_BINARY_CLIPBOARD: "true"
+      SELKIES_MAC_CMD_AS_CTRL: "true"
+      SELKIES_MAC_CTRL_CLICK_AS_RIGHT_CLICK: "true"
+      SELKIES_ALLOWED_ORIGINS: "http://127.0.0.1:${DESKTOP_PORT:-13000},http://localhost:${DESKTOP_PORT:-13000}"
+      SELKIES_COMMAND_ENABLED: "false"
+    shm_size: "2gb"
+    mem_limit: ${MEM_LIMIT:-6g}
+    volumes:
+      - ./net/resolv.conf:/etc/resolv.conf:ro
+      - data:/config
+      # Workspace bind-mounts (CODE_DIRS / legacy CODE_DIR) are rendered per-instance
+      # into ~/.config/claude-box/instances/<name>/compose.override.yaml.
+    restart: "no"
+
+volumes:
+  data:
+    name: ${DATA_VOLUME:?DATA_VOLUME required}
+    external: true

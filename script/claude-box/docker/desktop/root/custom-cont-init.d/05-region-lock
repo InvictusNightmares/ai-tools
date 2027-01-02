@@ -1,0 +1,92 @@
+#!/usr/bin/with-contenv bash
+# Claude Box - Permanent City-Level Region & Timezone Lock
+# Locks city-level IANA TZ + pure English locale into /config/.region on first boot.
+# Subsequent boots strictly honor /config/.region and refuse to mutate locale/TZ.
+set -euo pipefail
+
+# shellcheck source=/usr/local/lib/region.sh
+. /usr/local/lib/region.sh
+
+SAVED_REGION="/config/.region"
+ERR_FILE="/run/claude-box-region-error"
+rm -f "$ERR_FILE"
+
+if [ -s "$SAVED_REGION" ]; then
+  # shellcheck disable=SC1090
+  . "$SAVED_REGION"
+  REG_CITY="${SAVED_CITY:-}"
+  region_compute_profile "${SAVED_COUNTRY:-US}" "${SAVED_TZ:-America/Los_Angeles}" "${SAVED_LANG:-en_US.UTF-8}"
+  region_apply_system
+  echo "[init] Region permanently locked: city=${REG_CITY:-n/a} country=${REG_COUNTRY} tz=${REG_TZ} lang=${REG_LANG}"
+  exit 0
+fi
+
+# First boot: wait up to 20s for sing-box tun0 to initialize
+for _ in $(seq 1 20); do
+  ip -4 addr show dev tun0 >/dev/null 2>&1 && break
+  sleep 1
+done
+
+WANT_COUNTRY="${BOX_LOCK_COUNTRY:-auto}"
+WANT_TZ="${BOX_LOCK_TZ:-auto}"
+WANT_CITY="${BOX_LOCK_CITY:-}"
+WANT_LANG="${BOX_LOCK_LANG:-auto}"
+EXPECTED_IP="${BOX_EXPECTED_IP:-}"
+
+if [ "$WANT_TZ" != "auto" ] && [ -n "$WANT_TZ" ]; then
+  if [ -n "$WANT_COUNTRY" ] && [ "$WANT_COUNTRY" != "auto" ] && region_is_unsupported "$WANT_COUNTRY"; then
+    echo "Configured LOCK_COUNTRY=${WANT_COUNTRY} is unsupported by Claude" | tee "$ERR_FILE" >&2
+    exit 1
+  fi
+  REG_CITY="$(region_clean_label "$WANT_CITY")"
+  region_compute_profile "$WANT_COUNTRY" "$WANT_TZ" "$WANT_LANG"
+  cat > "$SAVED_REGION" <<EOF
+SAVED_COUNTRY="${REG_COUNTRY}"
+SAVED_CITY="${REG_CITY}"
+SAVED_TZ="${REG_TZ}"
+SAVED_LANG="${REG_LANG}"
+SAVED_IP="${EXPECTED_IP}"
+EOF
+  chmod 644 "$SAVED_REGION"
+  region_apply_system
+  echo "[init] Region locked from config: city=${REG_CITY:-n/a} country=${REG_COUNTRY} tz=${REG_TZ} lang=${REG_LANG}"
+  exit 0
+fi
+
+geo=""
+for _ in 1 2 3; do
+  geo="$(region_detect_geoip || true)"
+  [ -n "$geo" ] && break
+  sleep 2
+done
+
+if [ -z "$geo" ]; then
+  echo "FATAL: GeoIP strict majority consensus (>=2/3 sources agreeing on country+city TZ) not reached on first boot; refusing to lock /config/.region. Verify ISP connectivity or explicitly pin LOCK_COUNTRY and LOCK_TZ in instance.env." | tee "$ERR_FILE" >&2
+  exit 1
+fi
+
+IFS='|' read -r det_ip det_cc det_tz det_city <<<"$geo"
+
+if region_is_unsupported "$det_cc"; then
+  echo "FATAL: Detected exit IP ${det_ip} in unsupported country ${det_cc}; refusing to lock region" | tee "$ERR_FILE" >&2
+  exit 1
+fi
+
+if [ -n "$EXPECTED_IP" ] && [ "$det_ip" != "$EXPECTED_IP" ]; then
+  echo "FATAL: Detected exit IP ${det_ip} does not match EXPECTED_ISP_IP=${EXPECTED_IP}; refusing to lock region" | tee "$ERR_FILE" >&2
+  exit 1
+fi
+
+REG_CITY="$(region_clean_label "$det_city")"
+region_compute_profile "$det_cc" "$det_tz" "$WANT_LANG"
+
+cat > "$SAVED_REGION" <<EOF
+SAVED_COUNTRY="${REG_COUNTRY}"
+SAVED_CITY="${REG_CITY}"
+SAVED_TZ="${REG_TZ}"
+SAVED_LANG="${REG_LANG}"
+SAVED_IP="${det_ip}"
+EOF
+chmod 644 "$SAVED_REGION"
+region_apply_system
+echo "[init] First-boot region permanently locked from ${det_ip}: city=${REG_CITY:-n/a} country=${REG_COUNTRY} tz=${REG_TZ} lang=${REG_LANG}"

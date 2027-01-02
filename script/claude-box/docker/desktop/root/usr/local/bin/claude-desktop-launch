@@ -1,0 +1,27 @@
+#!/bin/bash
+# Claude Box - Clean Claude Desktop Launcher
+# Unlocks the empty-password GNOME keyring for token persistence and launches
+# official Claude Desktop with non-proxied WebRTC UDP disabled.
+set -euo pipefail
+
+if [ "${1:-}" = "--check-keyring" ]; then
+  if [ -e "$HOME/.local/share/keyrings/default" ] && ls "$HOME/.local/share/keyrings"/*.keyring >/dev/null 2>&1; then
+    echo "GNOME keyring initialized at $HOME/.local/share/keyrings"
+    exit 0
+  fi
+  echo "GNOME keyring not initialized" >&2
+  exit 1
+fi
+
+if ! pgrep -u "$(id -u)" -x gnome-keyring-daemon >/dev/null 2>&1; then
+  printf '' | gnome-keyring-daemon --replace --unlock --components=secrets,pkcs11 >/dev/null 2>&1 || true
+fi
+
+export PATH="/usr/local/lib/no-auto-browser:${PATH}"
+export BROWSER="/usr/local/lib/no-auto-browser/no-auto-open"
+
+exec /usr/bin/claude-desktop \
+  --password-store=gnome-libsecret \
+  --disable-quic \
+  --force-webrtc-ip-handling-policy=disable_non_proxied_udp \
+  "$@"

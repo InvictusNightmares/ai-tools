@@ -1,0 +1,211 @@
+#!/bin/bash
+# Claude Box - In-Container Anti-Leak & Environment Consistency Audit
+# Verifies:
+#   1. TUN transparent routing active & container lacks NET_ADMIN/SYS_ADMIN
+#   2. Zero HTTP_PROXY / HTTPS_PROXY / ALL_PROXY env vars
+#   3. ISP-consistent city timezone, pure English locale, zero Chinese IME processes/env
+#   4. Clean persistent machine-id, hostname, and stripped session environment
+#   5. Exit IP matches locked record, supported country, zero domestic split-tunneling
+#   6. Direct UDP / IPv6 blocked inside tunnel
+set -uo pipefail
+
+if [ "$(id -u)" != "0" ]; then
+  exec sudo "$0" "$@"
+fi
+
+PASS=0
+FAIL=0
+WARN=0
+
+ok()   { PASS=$((PASS + 1)); echo "  [PASS] $*"; }
+fail() { FAIL=$((FAIL + 1)); echo "  [FAIL] $*"; }
+warn() { WARN=$((WARN + 1)); echo "  [WARN] $*"; }
+hdr()  { echo; echo "=== $* ==="; }
+
+# shellcheck source=/usr/local/lib/region.sh
+. /usr/local/lib/region.sh 2>/dev/null || true
+
+hdr "1. Capabilities & Privilege Isolation"
+bnd=$(( 16#$(awk '/^CapBnd/{print $2}' /proc/self/status) ))
+if (( (bnd >> 12) & 1 )); then
+  fail "desktop container has CAP_NET_ADMIN (must NOT be granted!)"
+else
+  ok "No CAP_NET_ADMIN: desktop cannot modify routes, tun0, or nftables"
+fi
+if (( (bnd >> 21) & 1 )); then
+  fail "desktop container has CAP_SYS_ADMIN"
+else
+  ok "No CAP_SYS_ADMIN"
+fi
+if nft list ruleset >/dev/null 2>&1; then
+  fail "nft list ruleset succeeded inside desktop container"
+else
+  ok "nftables kill-switch is inaccessible from desktop container"
+fi
+
+hdr "2. Transparent Network Tunnel & Protocol Lockdown"
+if ip -4 addr show dev tun0 >/dev/null 2>&1 && ip -4 rule show 2>/dev/null | grep -q 'lookup 2022'; then
+  ok "sing-box tun0 with strict policy routing active"
+else
+  fail "tun0 or strict policy routing missing!"
+fi
+
+dns_servers="$(grep -E '^nameserver' /etc/resolv.conf 2>/dev/null | awk '{print $2}' | paste -sd ', ' -)"
+if printf '%s' "$dns_servers" | grep -qE '1\.1\.1\.1|8\.8\.8\.8'; then
+  ok "/etc/resolv.conf points to public resolvers hijacked into tun0 (${dns_servers})"
+else
+  fail "Unexpected /etc/resolv.conf nameservers: ${dns_servers}"
+fi
+
+# Verify clean-env CLI sees zero proxy variables
+cli_proxy_env="$(/usr/local/bin/claude-cli-entry --exec env | grep -iE '^(http_proxy|https_proxy|all_proxy)=' || true)"
+if [ -z "$cli_proxy_env" ]; then
+  ok "Zero HTTP_PROXY / HTTPS_PROXY / ALL_PROXY env vars inside Claude session"
+else
+  fail "Proxy env vars leaked into Claude session: ${cli_proxy_env}"
+fi
+
+# Verify IPv6 literal is rejected
+if curl -fsSL --max-time 5 'https://[2606:4700:4700::1111]/' >/dev/null 2>&1; then
+  fail "IPv6 literal egress succeeded (LEAK!)"
+else
+  ok "IPv6 egress rejected"
+fi
+
+# Verify raw non-DNS UDP (e.g. STUN/QUIC port 443) fails
+if python3 -c "import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(2); s.sendto(b'\x00\x01\x00\x00\x21\x12\xa4\x42'+'0'*12, ('1.1.1.1', 3478)); s.recvfrom(512)" >/dev/null 2>&1; then
+  fail "Non-DNS UDP (STUN) received reply (LEAK!)"
+else
+  ok "Non-DNS UDP (STUN/QUIC) rejected"
+fi
+
+hdr "3. ISP-Consistent US/Region Environment (Timezone, Language, Input Method)"
+SAVED_COUNTRY=""; SAVED_CITY=""; SAVED_TZ=""; SAVED_LANG=""; SAVED_IP=""
+[ -r /config/.region ] && . /config/.region
+cur_tz="$(cat /etc/timezone 2>/dev/null || true)"
+cli_env="$(/usr/local/bin/claude-cli-entry --exec env)"
+cli_tz="$(printf '%s\n' "$cli_env" | awk -F= '$1=="TZ"{print $2}')"
+cli_lang="$(printf '%s\n' "$cli_env" | awk -F= '$1=="LANG"{print $2}')"
+cli_lc_all="$(printf '%s\n' "$cli_env" | awk -F= '$1=="LC_ALL"{print $2}')"
+
+if [ -s /config/.region ]; then
+  ok "Permanent region lock file present (/config/.region): ${SAVED_CITY:-n/a} (${SAVED_COUNTRY}) | ${SAVED_TZ} | ${SAVED_LANG}"
+else
+  fail "Missing /config/.region permanent lock file"
+fi
+
+if [ -n "$cur_tz" ] && [ "$cur_tz" = "$cli_tz" ] && [ "$cur_tz" != "Asia/Shanghai" ] && [ "$cur_tz" != "UTC" ]; then
+  ok "System & session timezone locked to city IANA TZ: ${cur_tz} ($(TZ="$cur_tz" date '+%Y-%m-%d %H:%M %Z'))"
+else
+  fail "Timezone mismatch or invalid: /etc/timezone=${cur_tz}, session TZ=${cli_tz}"
+fi
+
+if [[ "$cli_lang" == en_*.UTF-8 ]] && [[ "$cli_lc_all" == en_*.UTF-8 ]]; then
+  ok "Pure English locale enforced: LANG=${cli_lang}, LC_ALL=${cli_lc_all}"
+else
+  fail "Non-English locale detected: LANG=${cli_lang}, LC_ALL=${cli_lc_all}"
+fi
+
+if pgrep -fa '(fcitx|ibus|rime|scim)' >/dev/null 2>&1 || dpkg -l 2>/dev/null | grep -qiE '^ii[[:space:]]+(fcitx|ibus|rime|scim)'; then
+  fail "Chinese/CJK IME package or process detected inside container!"
+else
+  ok "Zero Chinese/CJK IME packages or processes present"
+fi
+
+if locale -a 2>/dev/null | grep -qiE '^zh_'; then
+  fail "Chinese locale (zh_*) generated inside container!"
+else
+  ok "Zero Chinese locales (zh_*) generated"
+fi
+
+if [ -r /etc/default/keyboard ] && grep -q 'XKBLAYOUT="us"' /etc/default/keyboard; then
+  ok "System keyboard layout locked to US English (XKBLAYOUT=us)"
+else
+  fail "System keyboard layout is not locked to US English"
+fi
+
+ime_env="$(printf '%s\n' "$cli_env" | grep -E '^(GTK_IM_MODULE|QT_IM_MODULE|XMODIFIERS)=' || true)"
+if [ -z "$ime_env" ]; then
+  ok "Zero IME environment variables in session"
+else
+  fail "IME environment variables present: ${ime_env}"
+fi
+
+if [ -f /etc/chromium/policies/managed/managed_policies.json ] && grep -q '"QuicAllowed": false' /etc/chromium/policies/managed/managed_policies.json; then
+  ok "Chromium managed policy active (pure English, QUIC off, DoH off, WebRTC non-proxied UDP off)"
+else
+  fail "Chromium managed policy missing or incomplete"
+fi
+
+hdr "4. Identity, Pinned Versions & Environment Hygiene"
+cur_host="$(hostname)"
+exp_host="${BOX_EXPECTED_HOSTNAME:-}"
+if [ -r /run/s6/container_environment/BOX_EXPECTED_HOSTNAME ] && [ -z "$exp_host" ]; then
+  exp_host="$(cat /run/s6/container_environment/BOX_EXPECTED_HOSTNAME 2>/dev/null || true)"
+fi
+echo "  Hostname:       ${cur_host}"
+echo "  machine-id:     $(cat /etc/machine-id 2>/dev/null || echo missing)"
+echo "  claude-desktop: $(dpkg-query -W -f='${Version}' claude-desktop 2>/dev/null || echo not-installed)"
+echo "  chromium:       $(dpkg-query -W -f='${Version}' chromium 2>/dev/null || dpkg-query -W -f='${Version}' google-chrome-stable 2>/dev/null || echo not-installed)"
+echo "  claude CLI:     $(/usr/local/bin/claude-cli-entry --exec /config/.local/bin/claude --version 2>/dev/null || echo not-installed)"
+
+if [ -n "$exp_host" ]; then
+  if [ "$cur_host" = "$exp_host" ]; then
+    ok "Desktop container inherited randomized hostname from net (${cur_host})"
+  else
+    fail "Hostname mismatch inside desktop: expected=${exp_host}, actual=${cur_host}"
+  fi
+elif [[ "$cur_host" =~ ^[0-9a-f]{12}$ ]] || [ "$cur_host" = "debian-desktop" ] || [[ "$cur_host" == *claude* ]]; then
+  fail "Desktop hostname looks like a container ID or fingerprinted default: ${cur_host}"
+else
+  ok "Desktop hostname looks realistic: ${cur_host}"
+fi
+
+if [ -s /config/.machine-id ] && cmp -s /config/.machine-id /etc/machine-id; then
+  ok "Persistent per-instance machine-id synced"
+else
+  fail "Persistent machine-id missing or out of sync"
+fi
+
+leaked_vars="$(printf '%s\n' "$cli_env" | grep -E '^(SELKIES_|LSIO_|S6_|BOX_|CLAUDE_BOX_|TITLE=)' | cut -d= -f1 | paste -sd ' ' - || true)"
+if [ -z "$leaked_vars" ]; then
+  ok "Container/Selkies environment variables stripped cleanly"
+else
+  fail "Container environment variables leaked: ${leaked_vars}"
+fi
+
+if [ -f /run/claude-box-region-error ]; then
+  fail "Region initialization recorded an error: $(cat /run/claude-box-region-error)"
+fi
+
+hdr "5. Live Exit IP, Region Match & Zero Split-Tunnel Check"
+geo="$(region_detect_geoip || true)"
+if [ -n "$geo" ]; then
+  IFS='|' read -r live_ip live_cc live_tz live_city <<<"$geo"
+  ok "Live exit detected: ${live_ip} | ${live_city:-n/a}, ${live_cc} | ${live_tz}"
+  if region_is_unsupported "$live_cc"; then
+    fail "Exit country ${live_cc} is UNSUPPORTED by Claude!"
+  else
+    ok "Exit country ${live_cc} is supported"
+  fi
+  if [ -n "$SAVED_IP" ]; then
+    if [ "$live_ip" = "$SAVED_IP" ]; then
+      ok "Exit IP matches locked SAVED_IP (${SAVED_IP})"
+    else
+      fail "Exit IP DRIFT: locked=${SAVED_IP}, live=${live_ip}"
+    fi
+  fi
+  if [ -n "$live_tz" ] && [ -n "$cur_tz" ]; then
+    if [ "$live_tz" = "$cur_tz" ]; then
+      ok "Locked city timezone matches live exit IP timezone (${cur_tz})"
+    else
+      warn "Timezone discrepancy: locked=${cur_tz}, live GeoIP=${live_tz}"
+    fi
+  fi
+else
+  fail "Could not reach GeoIP endpoints over tun0"
+fi
+
+echo
+echo "=== Box Audit Summary: PASS=${PASS}, FAIL=${FAIL}, WARN=${WARN} ==="
+[ "$FAIL" -eq 0 ]
