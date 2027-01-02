@@ -63,6 +63,18 @@ Terminal=false
 Categories=Network;WebBrowser;
 EOF
 
+if [ -x /usr/bin/firefox-esr ]; then
+  cat > "$H/Desktop/Firefox.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Firefox
+Exec=/usr/bin/firefox-esr
+Icon=firefox-esr
+Terminal=false
+Categories=Network;WebBrowser;
+EOF
+fi
+
 cat > "$H/Desktop/Claude-Code.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application

@@ -313,4 +313,56 @@ EOF
     printf '%s\n' "$policy" > "$dir/managed_policies.json"
     chmod 644 "$dir/managed_policies.json"
   done
+
+  local ff_policy
+  ff_policy="$(cat <<EOF
+{
+  "policies": {
+    "RequestedLocales": ["${REG_APP_LOCALE}"],
+    "DNSOverHTTPS": {
+      "Enabled": false,
+      "Locked": true
+    },
+    "DisableFirefoxAccounts": true,
+    "DisableTelemetry": true,
+    "NetworkPrediction": false,
+    "OverrideFirstRunPage": "",
+    "OverridePostUpdatePage": "",
+    "DontCheckDefaultBrowser": true,
+    "Preferences": {
+      "intl.accept_languages": {
+        "Value": "${REG_ACCEPT_LANGS}",
+        "Status": "locked"
+      },
+      "network.http.http3.enable": {
+        "Value": false,
+        "Status": "locked"
+      },
+      "network.dns.disableIPv6": {
+        "Value": true,
+        "Status": "locked"
+      },
+      "media.peerconnection.ice.default_address_only": {
+        "Value": true,
+        "Status": "locked"
+      },
+      "media.peerconnection.ice.no_host": {
+        "Value": true,
+        "Status": "locked"
+      }
+    }
+  }
+}
+EOF
+)"
+  for dir in /etc/firefox/policies /etc/firefox-esr/policies; do
+    mkdir -p "$dir"
+    printf '%s\n' "$ff_policy" > "$dir/policies.json"
+    chmod 644 "$dir/policies.json"
+  done
+  if [ -d /usr/lib/firefox-esr ]; then
+    mkdir -p /usr/lib/firefox-esr/distribution
+    printf '%s\n' "$ff_policy" > /usr/lib/firefox-esr/distribution/policies.json
+    chmod 644 /usr/lib/firefox-esr/distribution/policies.json
+  fi
 }

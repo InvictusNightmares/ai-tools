@@ -9,6 +9,7 @@ FROM ${BASE_IMAGE}
 ARG CLAUDE_KEY_FPR=31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE
 ARG CLAUDE_DESKTOP_VERSION=
 ARG CHROMIUM_VERSION=
+ARG FIREFOX_VERSION=
 
 ENV TZ=America/Los_Angeles \
     LANG=en_US.UTF-8 \
@@ -65,6 +66,10 @@ RUN set -eux; \
         retry env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$CHROMIUM_PKG"; \
     fi; \
     \
+    # Secondary isolated browser: Firefox ESR (pure English, no zh_* l10n packs)
+    FIREFOX_PKG="firefox-esr${FIREFOX_VERSION:+=${FIREFOX_VERSION}}"; \
+    retry env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$FIREFOX_PKG"; \
+    \
     # Record exact installed application versions for auditability
     { \
       echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
@@ -72,6 +77,7 @@ RUN set -eux; \
       echo "claude_desktop=$(dpkg-query -W -f='${Version}' claude-desktop 2>/dev/null || echo none)"; \
       echo "chromium=$(dpkg-query -W -f='${Version}' chromium 2>/dev/null || echo none)"; \
       echo "google_chrome=$(dpkg-query -W -f='${Version}' google-chrome-stable 2>/dev/null || echo none)"; \
+      echo "firefox_esr=$(dpkg-query -W -f='${Version}' firefox-esr 2>/dev/null || echo none)"; \
     } > /etc/claude-box-build-manifest.txt; \
     chmod 444 /etc/claude-box-build-manifest.txt; \
     \

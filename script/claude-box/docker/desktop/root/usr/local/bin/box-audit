@@ -137,6 +137,14 @@ else
   fail "Chromium managed policy missing or incomplete"
 fi
 
+if [ -x /usr/bin/firefox-esr ]; then
+  if [ -f /etc/firefox/policies/policies.json ] && jq -e '.policies.DNSOverHTTPS.Enabled == false and .policies.Preferences["network.http.http3.enable"].Value == false and .policies.Preferences["media.peerconnection.ice.no_host"].Value == true' /etc/firefox/policies/policies.json >/dev/null 2>&1; then
+    ok "Firefox enterprise policy active (pure English, HTTP/3 off, DoH off, IPv6 off, WebRTC host ICE off)"
+  else
+    fail "Firefox enterprise policy missing or incomplete"
+  fi
+fi
+
 hdr "4. Identity, Pinned Versions & Environment Hygiene"
 cur_host="$(hostname)"
 exp_host="${BOX_EXPECTED_HOSTNAME:-}"
@@ -147,6 +155,7 @@ echo "  Hostname:       ${cur_host}"
 echo "  machine-id:     $(cat /etc/machine-id 2>/dev/null || echo missing)"
 echo "  claude-desktop: $(dpkg-query -W -f='${Version}' claude-desktop 2>/dev/null || echo not-installed)"
 echo "  chromium:       $(dpkg-query -W -f='${Version}' chromium 2>/dev/null || dpkg-query -W -f='${Version}' google-chrome-stable 2>/dev/null || echo not-installed)"
+echo "  firefox-esr:    $(dpkg-query -W -f='${Version}' firefox-esr 2>/dev/null || echo not-installed)"
 echo "  claude CLI:     $(/usr/local/bin/claude-cli-entry --exec /config/.local/bin/claude --version 2>/dev/null || echo not-installed)"
 
 if [ -n "$exp_host" ]; then

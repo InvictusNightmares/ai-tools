@@ -10,6 +10,9 @@ if dpkg -s google-chrome-stable >/dev/null 2>&1; then
 elif dpkg -s chromium >/dev/null 2>&1; then
   sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade chromium || true
 fi
+if dpkg -s firefox-esr >/dev/null 2>&1; then
+  sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade firefox-esr || true
+fi
 
 echo "=== [2/3] Updating official Claude Code CLI ==="
 if [ -x /config/.local/bin/claude ]; then

@@ -542,6 +542,7 @@ class TestShellScriptsAndCLI(unittest.TestCase):
         self.assertIn("netcat-openbsd", net_df)
         self.assertIn("nftables", net_df)
         self.assertIn("@sha256:", desk_df)
+        self.assertIn("firefox-esr", desk_df)
         self.assertIn("/etc/claude-box-build-manifest.txt", desk_df)
         self.assertNotIn("sing-box:latest", compose)
         self.assertNotIn("webtop:debian-xfce\n", compose)
@@ -572,6 +573,13 @@ class TestShellScriptsAndCLI(unittest.TestCase):
         self.assertNotIn("https://claude.ai", setup)
         self.assertIn("/usr/local/lib/no-auto-browser", launch)
         self.assertIn("/usr/local/lib/no-auto-browser", cli_entry)
+        self.assertIn("Firefox.desktop", setup)
+
+        region_sh = (REPO_DIR / "docker/desktop/root/usr/local/lib/region.sh").read_text(encoding="utf-8")
+        self.assertIn("/etc/firefox/policies", region_sh)
+        self.assertIn('"DNSOverHTTPS"', region_sh)
+        self.assertIn('"network.http.http3.enable"', region_sh)
+        self.assertIn('"media.peerconnection.ice.no_host"', region_sh)
 
     def test_nftables_checker_accepts_priority_filter(self):
         check_mod = load_module("claude_box_check", REPO_DIR / "bin/claude-box-check")
